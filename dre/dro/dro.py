@@ -18,6 +18,9 @@ kDefaultDroOpts = {
         'min_time_bias_init': 1.0,
         'T_axle_radar': np.eye(4),
         'gyro_bias_alpha': 0.01,
+        # The gyro bias is (re-)estimated while the estimated velocity stays below this (m/s)
+        # for 7 consecutive scans
+        'gyro_bias_max_vel': 0.05,
         # Rejection of the Doppler sectors inconsistent with the ego-motion (e.g. moving vehicles)
         'doppler_outlier_rejection': False,
         'doppler_outlier_tol_vel': 2.6,
@@ -359,6 +362,14 @@ class Dro():
         with torch.no_grad():
             if self.initialized == False:
                 self.initialize(radar_data)
+            elif not np.isclose(radar_data['resolution'], self.res, rtol=0.0, atol=1e-9):
+                # Initialized (warm-up) from the config's resolution, but the scans carry their
+                # own (e.g. a per-sequence calibrated value): everything range-related has to
+                # be rebuilt, or the scans would be read with two different resolutions
+                self.node.get_logger().warn(
+                    f"Radar resolution {radar_data['resolution']} differs from the one DRO was "
+                    f"initialized with ({self.res}): re-initializing")
+                self.initialize(radar_data)
             # Prepare the radar data from the input
             timestamps = radar_data['timestamps']
             azimuths = radar_data['azimuths']
@@ -626,8 +637,9 @@ class Dro():
                 self.mean_gyr.pop(0)
                 self.mean_gyr.append(np.mean([imu['angular_velocity'][2] for imu in imu_data]))
 
-                # Check if all the velocities are under 0.05
-                if all(vel < 0.05 for vel in self.velocities_for_gyro_bias):
+                # Check if all the velocities are under the stationary threshold
+                max_vel = self.opts['estimation']['gyro_bias_max_vel']
+                if all(vel < max_vel for vel in self.velocities_for_gyro_bias):
                     if not self.gyr_bias_init:
                         self.gyr_bias = self.mean_gyr[len(self.mean_gyr)//2]
                         self.gyr_bias_init = True

@@ -264,6 +264,41 @@ def compute_kitti_metrics(
 
 
 
+# Sequences can restrict the evaluation to part of their scans with an
+# applanix/gt_valid_interval.txt file (first and last valid scan timestamps, in us), e.g.
+# converted MulRan sequences, whose ground truth only starts once the vehicle moves but
+# which keep the scans from the parked start. Sequences without it are left untouched.
+GT_INTERVAL_TOL_US = 1000  # odometry stamps can be a few us off the scan stamps
+
+def cropToGtInterval(gt_path, seq, T_pred, times_pred, seq_lens_pred, T_gt, times_gt,
+                     seq_lens_gt, crop):
+    out_pred, out_lens_pred, out_gt, out_lens_gt, out_crop = [], [], [], [], []
+    starts_pred = [0] + list(accumulate(seq_lens_pred))
+    starts_gt = [0] + list(accumulate(seq_lens_gt))
+    for i, filename in enumerate(seq):
+        T_p = T_pred[starts_pred[i]:starts_pred[i + 1]]
+        T_g = T_gt[starts_gt[i]:starts_gt[i + 1]]
+        interval_path = osp.join(gt_path, filename[:-4], 'applanix', 'gt_valid_interval.txt')
+        if osp.exists(interval_path):
+            start, end = np.loadtxt(interval_path, comments='#', dtype=np.int64)
+            t_p = np.asarray(times_pred[starts_pred[i]:starts_pred[i + 1]], dtype=np.int64)
+            t_g = np.asarray(times_gt[starts_gt[i]:starts_gt[i + 1]], dtype=np.int64)
+            keep_p = (t_p >= start - GT_INTERVAL_TOL_US) & (t_p <= end + GT_INTERVAL_TOL_US)
+            keep_g = (t_g >= start - GT_INTERVAL_TOL_US) & (t_g <= end + GT_INTERVAL_TOL_US)
+            T_p = [T for T, k in zip(T_p, keep_p) if k]
+            T_g = [T for T, k in zip(T_g, keep_g) if k]
+            print(f'{filename}: evaluating the {len(T_g)} scans with ground truth '
+                  f'({len(keep_g) - len(T_g)} outside its interval)')
+            out_crop.append((0, len(T_g)))
+        else:
+            out_crop.append(crop[i])
+        out_pred += T_p
+        out_lens_pred.append(len(T_p))
+        out_gt += T_g
+        out_lens_gt.append(len(T_g))
+    return out_pred, out_lens_pred, out_gt, out_lens_gt, out_crop
+
+
 # Copy paste from pyboreas
 def eval_odom(pred="test/demo/pred/3d", gt="test/demo/gt", dim=2):
     # evaluation mode
@@ -273,7 +308,9 @@ def eval_odom(pred="test/demo/pred/3d", gt="test/demo/gt", dim=2):
     T_pred, times_pred, seq_lens_pred = get_sequence_poses(pred, seq)
 
     # get corresponding groundtruth poses
-    T_gt, _, seq_lens_gt, crop = get_sequence_poses_gt(gt, seq, dim)
+    T_gt, times_gt, seq_lens_gt, crop = get_sequence_poses_gt(gt, seq, dim)
+    T_pred, seq_lens_pred, T_gt, seq_lens_gt, crop = cropToGtInterval(
+        gt, seq, T_pred, times_pred, seq_lens_pred, T_gt, times_gt, seq_lens_gt, crop)
 
     # compute errors
     t_err, r_err, _, t_err_2d, r_err_2d = compute_kitti_metrics(
