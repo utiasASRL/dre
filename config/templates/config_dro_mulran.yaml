@@ -17,12 +17,12 @@ estimation:
   use_gyro: true
   # The Xsens gyro has a ~0.1-0.15 deg/s yaw bias, and DRO's rotation comes from the
   # integrated gyro. The bias is re-estimated whenever the vehicle is stopped (each
-  # converted sequence starts with the vehicle parked).
+  # converted sequence starts with the vehicle parked, for 4.3-9.3 s: the default
+  # gyro_bias_min_stop of 4 s covers them all). The default steadiness tolerance (0.05 deg/s)
+  # is above the Xsens noise on 0.5 s bins (99.9% within 0.04 deg/s).
   estimate_gyro_bias: true
-  gyro_bias_alpha: 0.01
   # Stationary detection for the bias: DRO's velocity estimate of the parked vehicle
-  # scatters up to ~0.09 m/s on MulRan, so the default 0.05 m/s can miss every stop
-  # (e.g. Riverside01, KAIST03)
+  # scatters up to ~0.09 m/s on MulRan (e.g. Riverside01, KAIST03)
   gyro_bias_max_vel: 0.1
 log:
   save_local_maps: false
