@@ -22,6 +22,9 @@ import time
 class DroNode(Node):
     # Maximum time to wait for trailing IMU data after the end of a radar scan
     MAX_TRAILING_IMU_WAIT_SEC = 0.5
+    # IMU kept before the end of the last processed radar scan (us), as the next scan can
+    # start slightly before it
+    kImuTrimMargin = 100000
 
     def __init__(self):
         super().__init__('dro_node')
@@ -333,13 +336,14 @@ class DroNode(Node):
 
         # Remove the IMU measurements to keep at least one IMU before the end of the processed
         # radar (the next scan starts after it, potentially much later in case of drop out)
-        trim_time = temp_last_time
+        # ... except consecutive scans can overlap slightly (the azimuth-boundary split makes
+        # the next scan start up to ~1.5ms *before* this one ends, on Boreas and MulRan).
+        # Trimming on this scan's end would then discard the last IMU before the next scan's
+        # start, and the check at the top of this function would drop that scan. The next
+        # scan is not necessarily received yet (it depends on the message ordering), so a
+        # margin is kept in any case; the IMU passed to DRO is selected by time anyway.
+        trim_time = temp_last_time - self.kImuTrimMargin
         if self.radar_data_buffer:
-            # ... except consecutive scans can overlap slightly (the azimuth-boundary split
-            # makes the next scan start up to ~1.5ms *before* this one ends on Boreas).
-            # Trimming on this scan's end would then discard the last IMU before the next
-            # scan's start, and the check at the top of this function would reject that scan
-            # forever. Anchor on whichever comes first.
             trim_time = min(trim_time, self.radar_data_buffer[0]['timestamps'][0])
         next_start_idx = np.searchsorted(imu_times, trim_time, side='left')
         self.imu_data_buffer = self.imu_data_buffer[max(0, next_start_idx - 1):]
