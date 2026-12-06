@@ -45,6 +45,10 @@ estimation:
   # Rejection of the Doppler sectors inconsistent with the predicted ego-motion (e.g. moving vehicles)
   doppler_outlier_rejection: true
   doppler_outlier_tol_vel: 2.6 # Max radial velocity difference (m/s) between a sector and the prediction to be kept
+  # Fade-out of the Doppler cost at low speed (little information, biased towards zero): its
+  # weight goes from 0 at doppler_fade_min_vel to 1 at doppler_fade_max_vel (m/s, predicted speed)
+  doppler_fade_min_vel: 1.0
+  doppler_fade_max_vel: 2.0
 gp:
   lengthscale_az: 2.0
   lengthscale_range: 4.0

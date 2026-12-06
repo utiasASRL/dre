@@ -35,6 +35,12 @@ kDefaultDroOpts = {
         # Rejection of the Doppler sectors inconsistent with the ego-motion (e.g. moving vehicles)
         'doppler_outlier_rejection': False,
         'doppler_outlier_tol_vel': 2.6,
+        # Fade-out of the Doppler cost at low speed, where it carries little information
+        # and is biased towards zero: in the joint Doppler + direct registration, the
+        # Doppler cost is weighted by 0 below doppler_fade_min_vel (m/s) of predicted
+        # speed, 1 above doppler_fade_max_vel, linearly in between (both 0: no fade-out)
+        'doppler_fade_min_vel': 1.0,
+        'doppler_fade_max_vel': 2.0,
     },
     'gp': {
         'lengthscale_az': 2.0,
@@ -127,6 +133,14 @@ class Dro():
             self.kDopplerOutlierShiftStep = 0.5
             self.doppler_az_weight_sparse = None
             self.doppler_outlier_stats = None
+
+            # Fade-out of the Doppler cost at low speed (weight of the Doppler cost of the
+            # current scan in the joint registration)
+            self.doppler_fade_min_vel = float(opts['estimation']['doppler_fade_min_vel'])
+            self.doppler_fade_max_vel = float(opts['estimation']['doppler_fade_max_vel'])
+            if self.doppler_fade_max_vel < self.doppler_fade_min_vel:
+                raise ValueError("'estimation.doppler_fade_max_vel' must not be lower than 'estimation.doppler_fade_min_vel'")
+            self.doppler_weight = 1.0
 
             # Number of non-zero values used by each cost function (for logging)
             self.nb_doppler_residuals = 0
@@ -609,8 +623,9 @@ class Dro():
             ### Perform the optimisation
             if self.motion_model.state_size == 3 and self.use_gyro:
                 self.state_init[:2] = self.state_init[:2]*(1+self.state_init[2]*delta_time)
-            if torch.norm(self.state_init[:2]) < 0.75:
-                self.state_init[:] = 0.0
+
+            # Weight of the Doppler cost from the predicted speed (fade-out at low speed)
+            self.doppler_weight = self.dopplerWeight(float(torch.norm(self.state_init[:2])))
 
             # Reject the Doppler sectors inconsistent with the predicted ego-motion
             self.doppler_az_weight_sparse = None
@@ -841,6 +856,15 @@ class Dro():
                 self.stop_gyro_w = []
                 self.stop_bias_set = False
                 self.nb_unsteady_windows = 0
+
+    # Weight of the Doppler cost in the joint registration for a predicted speed (m/s):
+    # 0 below doppler_fade_min_vel, 1 above doppler_fade_max_vel, linear in between
+    def dopplerWeight(self, speed):
+        if speed >= self.doppler_fade_max_vel:
+            return 1.0
+        if speed <= self.doppler_fade_min_vel:
+            return 0.0
+        return (speed - self.doppler_fade_min_vel) / (self.doppler_fade_max_vel - self.doppler_fade_min_vel)
 
     # Gyro bias estimation on stops (see the gyro_bias_* options)
     def updateGyroBias(self, velocity_norm, timestamps, imu_data):
@@ -1120,6 +1144,12 @@ class Dro():
 
 
             if doppler and direct:
+                # Doppler cost weighted by doppler_weight (fade-out at low speed): the solver
+                # maximises the sum of the cubed residuals, hence the cube root
+                if self.doppler_weight < 1.0:
+                    scale = self.doppler_weight ** (1.0 / 3.0)
+                    residual = residual * scale
+                    jacobian = jacobian * scale
                 residual = torch.cat((residual, residual_direct), 0)
                 jacobian = torch.cat((jacobian, jacobian_direct), 0)
                 return residual, jacobian
