@@ -1,0 +1,51 @@
+# DRO preset for MulRan (Navtech CIR204-H, 4 Hz, 400 azimuths, sawtooth chirp: no up/down
+# chirp alternation, hence no Doppler velocity cost), for sequences converted to the Boreas
+# layout with prepare_mulran.py. To use it, copy it over config/config_dro.yaml.
+# The radar calibration is the global one of prepare_mulran.py (estimated with
+# calibrate_mulran.py on DCC01 + Riverside01).
+# Only the parameters used without Doppler are set: the Doppler-only ones (the gp and
+# doppler sections, the lateral velocity bias, T_axle_radar, the Doppler outlier rejection)
+# keep DRO's defaults, which have no effect here (DRO logs that the gp and doppler sections
+# are missing).
+direct:
+  local_map_res: 0.1
+  local_map_update_alpha: 0.1
+  max_local_map_range: 150.0
+  max_range: 70.0
+  min_range: 4.0
+estimation:
+  use_gyro: true
+  # The Xsens gyro has a ~0.1-0.15 deg/s yaw bias, and DRO's rotation comes from the
+  # integrated gyro. The bias is re-estimated whenever the vehicle is stopped (each
+  # converted sequence starts with the vehicle parked, for 4.3-9.3 s: the default
+  # gyro_bias_min_stop of 4 s covers them all). The default steadiness tolerance (0.05 deg/s)
+  # is above the Xsens noise on 0.5 s bins (99.9% within 0.04 deg/s).
+  estimate_gyro_bias: true
+  # Stationary detection for the bias: DRO's velocity estimate of the parked vehicle
+  # scatters up to ~0.09 m/s on MulRan (e.g. Riverside01, KAIST03)
+  gyro_bias_max_vel: 0.1
+log:
+  save_local_maps: false
+  save_cumulative_image: false
+  save_diagnostics: false # Per-scan number of residuals and of Doppler sectors rejected as outliers
+radar:
+  # Range-Doppler coupling of the sawtooth chirp: DRO corrects every range by
+  # k * (v . u), k = beta_corr_fact * (ft + del_f / 2) / (del_f * meas_freq). The chirp
+  # parameters are the Boreas RT radar's; beta_corr_fact is set so that k = 0.0683 s, the
+  # value calibrated for MulRan (0.0682-0.0692 s on the held-out sequences)
+  beta_corr_fact: 1.2759
+  del_f: 893.0E6
+  ft: 76.04E9
+  meas_freq: 1600.0
+  # Global calibration; same value as calib/misc_calibrations.yaml in the converted sequences
+  range_offset: -0.367
+  # Global calibration (Riverside01's ground truth, within 0.04% of the 200 m / 3360 bins
+  # spec). Only sizes the start-up warm-up: boreas_player publishes the value from each
+  # sequence's calib/misc_calibrations.yaml
+  resolution: 0.0594974
+  doppler_enabled: false
+  nb_azimuths: 400
+solver:
+  nb_iter: 250
+  cost_tol: 1.0E-6
+  step_tol: 1.0E-5
