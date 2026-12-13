@@ -12,14 +12,17 @@ Example:
 
 By default it replays offline (`-r 0`, i.e. the player publishes as fast as DRO can
 consume), writes to <repo>/output/poses/<sequence_id>/ (the same tree mode_launch.py
-uses), and runs boreas_eval.py at the end.
+uses), and runs boreas_eval.py at the end. The DRO config used is copied next to the
+results (config_dro.yaml).
 """
 
 import argparse
+import filecmp
 import json
 import os
 import os.path as osp
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,6 +31,9 @@ import time
 
 REPO_ROOT = osp.dirname(osp.abspath(__file__))
 DEFAULT_OUTPUT_PATH = osp.join(REPO_ROOT, "output", "poses")
+# The config dro_node reads (through the package's share folder, symlinked with
+# --symlink-install)
+DRO_CONFIG = osp.join(REPO_ROOT, "config", "config_dro.yaml")
 
 # dro_node logs this once its (optionally torch-compiled) pipeline is ready to accept
 # data. Starting the player before then just means the first scans get dropped.
@@ -52,6 +58,17 @@ def find_sequences(data_dir, requested):
     # Keep the on-disk order rather than the order they were typed in, so logs and
     # output are comparable between a full run and a partial re-run.
     return [s for s in available if s in requested]
+
+
+def save_config(output_path):
+    """Copy the DRO config next to the results. When resuming into a folder whose saved
+    config differs, the new one is saved alongside (timestamped) rather than replacing it."""
+    dest = osp.join(output_path, "config_dro.yaml")
+    if osp.exists(dest) and not filecmp.cmp(dest, DRO_CONFIG, shallow=False):
+        dest = osp.join(output_path, time.strftime("config_dro_%Y-%m-%d-%H-%M-%S.yaml"))
+        print(f"WARNING: {DRO_CONFIG} differs from the config saved by an earlier run in "
+              f"this folder; saving it as {osp.basename(dest)}")
+    shutil.copyfile(DRO_CONFIG, dest)
 
 
 def start_dro_node(output_path, log_file):
@@ -373,6 +390,7 @@ def main():
 
     log_dir = osp.join(output_path, "logs")
     os.makedirs(log_dir, exist_ok=True)
+    save_config(output_path)
 
     print(f"Running DRO on {len(sequences)} sequence(s) from {data_dir}")
     print(f"Output: {output_path}")

@@ -17,10 +17,30 @@ kDefaultDroOpts = {
         'vy_bias_prior': 0.0,
         'min_time_bias_init': 1.0,
         'T_axle_radar': np.eye(4),
-        'gyro_bias_alpha': 0.01,
+        # Gyro bias estimation on stops: once the estimated velocity has stayed below
+        # gyro_bias_max_vel (m/s) for at least gyro_bias_min_stop (s), the bias is the mean
+        # gyro over the last gyro_bias_max_stop (s) at most of the stop, without its first
+        # gyro_bias_trim_start (s) (deceleration) and last gyro_bias_trim_end (s) (the vehicle
+        # can yaw at standstill, e.g. steering, before the velocity estimate sees it move).
+        # The window is only used if it is steady: no gyro_bias_steady_bin (s) bin's mean
+        # deviates from the median of the bins' means by more than gyro_bias_max_dev (rad/s).
+        # The bias is then kept constant until the next stop.
+        'gyro_bias_max_vel': 0.1,
+        'gyro_bias_min_stop': 4.0,
+        'gyro_bias_max_stop': 13.0,
+        'gyro_bias_trim_start': 1.0,
+        'gyro_bias_trim_end': 2.0,
+        'gyro_bias_steady_bin': 0.5,
+        'gyro_bias_max_dev': 8.7e-4,  # 0.05 deg/s
         # Rejection of the Doppler sectors inconsistent with the ego-motion (e.g. moving vehicles)
         'doppler_outlier_rejection': False,
         'doppler_outlier_tol_vel': 2.6,
+        # Fade-out of the Doppler cost at low speed, where it carries little information
+        # and is biased towards zero: in the joint Doppler + direct registration, the
+        # Doppler cost is weighted by 0 below doppler_fade_min_vel (m/s) of predicted
+        # speed, 1 above doppler_fade_max_vel, linearly in between (both 0: no fade-out)
+        'doppler_fade_min_vel': 1.0,
+        'doppler_fade_max_vel': 2.0,
     },
     'gp': {
         'lengthscale_az': 2.0,
@@ -113,6 +133,14 @@ class Dro():
             self.kDopplerOutlierShiftStep = 0.5
             self.doppler_az_weight_sparse = None
             self.doppler_outlier_stats = None
+
+            # Fade-out of the Doppler cost at low speed (weight of the Doppler cost of the
+            # current scan in the joint registration)
+            self.doppler_fade_min_vel = float(opts['estimation']['doppler_fade_min_vel'])
+            self.doppler_fade_max_vel = float(opts['estimation']['doppler_fade_max_vel'])
+            if self.doppler_fade_max_vel < self.doppler_fade_min_vel:
+                raise ValueError("'estimation.doppler_fade_max_vel' must not be lower than 'estimation.doppler_fade_min_vel'")
+            self.doppler_weight = 1.0
 
             # Number of non-zero values used by each cost function (for logging)
             self.nb_doppler_residuals = 0
@@ -359,6 +387,14 @@ class Dro():
         with torch.no_grad():
             if self.initialized == False:
                 self.initialize(radar_data)
+            elif not np.isclose(radar_data['resolution'], self.res, rtol=0.0, atol=1e-9):
+                # Initialized (warm-up) from the config's resolution, but the scans carry their
+                # own (e.g. a per-sequence calibrated value): everything range-related has to
+                # be rebuilt, or the scans would be read with two different resolutions
+                self.node.get_logger().warn(
+                    f"Radar resolution {radar_data['resolution']} differs from the one DRO was "
+                    f"initialized with ({self.res}): re-initializing")
+                self.initialize(radar_data)
             # Prepare the radar data from the input
             timestamps = radar_data['timestamps']
             azimuths = radar_data['azimuths']
@@ -587,8 +623,9 @@ class Dro():
             ### Perform the optimisation
             if self.motion_model.state_size == 3 and self.use_gyro:
                 self.state_init[:2] = self.state_init[:2]*(1+self.state_init[2]*delta_time)
-            if torch.norm(self.state_init[:2]) < 0.75:
-                self.state_init[:] = 0.0
+
+            # Weight of the Doppler cost from the predicted speed (fade-out at low speed)
+            self.doppler_weight = self.dopplerWeight(float(torch.norm(self.state_init[:2])))
 
             # Reject the Doppler sectors inconsistent with the predicted ego-motion
             self.doppler_az_weight_sparse = None
@@ -619,21 +656,9 @@ class Dro():
                 self.vy_bias = 0.01 * vy + (0.99) * self.vy_bias
 
             # Update the gyro bias if needed
-            if self.estimate_gyro_bias:
-                velocity_norm = np.linalg.norm(result[:2].cpu().numpy())
-                self.velocities_for_gyro_bias.pop(0)
-                self.velocities_for_gyro_bias.append(velocity_norm)
-                self.mean_gyr.pop(0)
-                self.mean_gyr.append(np.mean([imu['angular_velocity'][2] for imu in imu_data]))
+            if self.estimate_gyro_bias and self.step_counter > 0:
+                self.updateGyroBias(float(np.linalg.norm(result[:2].cpu().numpy())), timestamps, imu_data)
 
-                # Check if all the velocities are under 0.05
-                if all(vel < 0.05 for vel in self.velocities_for_gyro_bias):
-                    if not self.gyr_bias_init:
-                        self.gyr_bias = self.mean_gyr[len(self.mean_gyr)//2]
-                        self.gyr_bias_init = True
-                    else:
-                        self.gyr_bias = self.gyr_bias_alpha * self.mean_gyr[len(self.mean_gyr)//2] + (1 - self.gyr_bias_alpha) * self.gyr_bias
-                
 
 
             self.state_init = result.clone()
@@ -823,11 +848,76 @@ class Dro():
             self.gyr_bias = 0.0
 
             if self.estimate_gyro_bias:
-                self.gyr_bias_init = False
-                num_velocities_for_gyro_bias = 7
-                self.velocities_for_gyro_bias = [100.0]*num_velocities_for_gyro_bias
-                self.mean_gyr = [0.0]*num_velocities_for_gyro_bias
-                self.gyr_bias_alpha = self.opts['estimation']['gyro_bias_alpha']
+                # Start time (us) of the current stop (None while moving), gyro samples of
+                # the stop (times in us, yaw rates), whether the stop gave a bias yet, and the
+                # number of its windows rejected as unsteady
+                self.stop_start = None
+                self.stop_gyro_t = []
+                self.stop_gyro_w = []
+                self.stop_bias_set = False
+                self.nb_unsteady_windows = 0
+
+    # Weight of the Doppler cost in the joint registration for a predicted speed (m/s):
+    # 0 below doppler_fade_min_vel, 1 above doppler_fade_max_vel, linear in between
+    def dopplerWeight(self, speed):
+        if speed >= self.doppler_fade_max_vel:
+            return 1.0
+        if speed <= self.doppler_fade_min_vel:
+            return 0.0
+        return (speed - self.doppler_fade_min_vel) / (self.doppler_fade_max_vel - self.doppler_fade_min_vel)
+
+    # Gyro bias estimation on stops (see the gyro_bias_* options)
+    def updateGyroBias(self, velocity_norm, timestamps, imu_data):
+        est = self.opts['estimation']
+        if velocity_norm >= est['gyro_bias_max_vel']:
+            if self.stop_bias_set or self.nb_unsteady_windows:
+                self.node.get_logger().info(
+                    f"Gyro bias {np.degrees(self.gyr_bias):+.4f} deg/s "
+                    f"({'updated' if self.stop_bias_set else 'kept'}; stop of "
+                    f"{(self.stop_gyro_t[-1] - self.stop_start) * 1e-6:.1f} s, "
+                    f"{self.nb_unsteady_windows} unsteady windows)")
+            self.stop_start = None
+            self.stop_gyro_t, self.stop_gyro_w = [], []
+            self.stop_bias_set = False
+            self.nb_unsteady_windows = 0
+            return
+
+        scan_start, scan_end = int(timestamps[0]), int(timestamps[-1])
+        if self.stop_start is None:
+            self.stop_start = scan_start
+        # The IMU samples of consecutive scans can overlap: only the new ones are added
+        last_t = self.stop_gyro_t[-1] if self.stop_gyro_t else -np.inf
+        for imu in imu_data:
+            t = int(imu['timestamp'])
+            if self.stop_start <= t <= scan_end and t > last_t:
+                self.stop_gyro_t.append(t)
+                self.stop_gyro_w.append(float(imu['angular_velocity'][2]))
+                last_t = t
+        # Only the last gyro_bias_max_stop seconds of the stop are kept
+        window_start = max(self.stop_start, scan_end - int(est['gyro_bias_max_stop'] * 1e6))
+        first = int(np.searchsorted(self.stop_gyro_t, window_start))
+        del self.stop_gyro_t[:first], self.stop_gyro_w[:first]
+
+        if (scan_end - self.stop_start) * 1e-6 < est['gyro_bias_min_stop']:
+            return
+        lo = window_start + int(est['gyro_bias_trim_start'] * 1e6)
+        hi = scan_end - int(est['gyro_bias_trim_end'] * 1e6)
+        t = np.asarray(self.stop_gyro_t)
+        keep = (t >= lo) & (t <= hi)
+        if not np.any(keep):
+            return
+        t, w = t[keep], np.asarray(self.stop_gyro_w)[keep]
+        # Steadiness check: the vehicle must not rotate within the window
+        bins = ((t - lo) // int(est['gyro_bias_steady_bin'] * 1e6)).astype(np.int64)
+        counts = np.bincount(bins)
+        valid = counts >= 5
+        if np.count_nonzero(valid) > 1:
+            bin_means = np.bincount(bins, weights=w)[valid] / counts[valid]
+            if np.max(np.abs(bin_means - np.median(bin_means))) > est['gyro_bias_max_dev']:
+                self.nb_unsteady_windows += 1
+                return
+        self.gyr_bias = float(np.mean(w))
+        self.stop_bias_set = True
 
     def seKernel(self, X1, X2, l_az, l_range):
         with torch.no_grad():
@@ -1054,6 +1144,12 @@ class Dro():
 
 
             if doppler and direct:
+                # Doppler cost weighted by doppler_weight (fade-out at low speed): the solver
+                # maximises the sum of the cubed residuals, hence the cube root
+                if self.doppler_weight < 1.0:
+                    scale = self.doppler_weight ** (1.0 / 3.0)
+                    residual = residual * scale
+                    jacobian = jacobian * scale
                 residual = torch.cat((residual, residual_direct), 0)
                 jacobian = torch.cat((jacobian, jacobian_direct), 0)
                 return residual, jacobian

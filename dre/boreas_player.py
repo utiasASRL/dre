@@ -16,6 +16,7 @@ import numpy as np
 import os
 import argparse
 import time
+import yaml
 
 
 
@@ -98,6 +99,16 @@ class BoreasPlayerNode(Node):
 
         # Initialize Boreas dataset
         self.boreas = pb.BoreasDataset(data_folder, [[sequence_id]])
+
+        # pyboreas picks the radar range resolution from the recording date; sequences
+        # converted from other datasets (e.g. MulRan) give theirs in misc_calibrations.yaml
+        self.resolution_override = None
+        misc_calib_path = os.path.join(sequence_path, 'calib/misc_calibrations.yaml')
+        if os.path.exists(misc_calib_path):
+            with open(misc_calib_path) as f:
+                self.resolution_override = (yaml.safe_load(f) or {}).get('radar_resolution')
+        if self.resolution_override is not None:
+            self.get_logger().info(f"Radar range resolution from {misc_calib_path}: {self.resolution_override} m")
 
         # Load the IMU data
         imu_path = os.path.join(sequence_path, 'imu/dmu_imu.csv')
@@ -196,7 +207,8 @@ class BoreasPlayerNode(Node):
 
                 radar_info_msg.timestamps = np.asarray(self.next_radar.timestamps, dtype=np.int64).ravel().tolist()
 
-                radar_info_msg.resolution = self.next_radar.resolution
+                radar_info_msg.resolution = (self.resolution_override if self.resolution_override is not None
+                                             else self.next_radar.resolution)
 
                 radar_info_msg.chirps = np.asarray(self.next_chirps, dtype=np.uint8).ravel().tolist()
                 radar_info_msg.sequence_id = sequence_id

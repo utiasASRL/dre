@@ -26,14 +26,29 @@ estimation:
     - 0.0
     - 1.0
   estimate_vy_bias: true
-  estimate_gyro_bias: false
+  estimate_gyro_bias: true
   use_gyro: true
   vy_bias_prior: 0.11
   min_time_bias_init: 1.0
-  gyro_bias_alpha: 0.01
+  # Gyro bias (if estimate_gyro_bias): mean gyro of the stops of at least gyro_bias_min_stop s
+  # (velocity < gyro_bias_max_vel), over their last gyro_bias_max_stop s at most, without the
+  # first gyro_bias_trim_start s and last gyro_bias_trim_end s, and only if the gyro is steady
+  # (gyro_bias_steady_bin s bins within gyro_bias_max_dev rad/s of their median); kept
+  # constant until the next stop
+  gyro_bias_max_vel: 0.1
+  gyro_bias_min_stop: 4.0
+  gyro_bias_max_stop: 13.0
+  gyro_bias_trim_start: 1.0
+  gyro_bias_trim_end: 2.0
+  gyro_bias_steady_bin: 0.5
+  gyro_bias_max_dev: 8.7E-4 # 0.05 deg/s
   # Rejection of the Doppler sectors inconsistent with the predicted ego-motion (e.g. moving vehicles)
   doppler_outlier_rejection: true
   doppler_outlier_tol_vel: 2.6 # Max radial velocity difference (m/s) between a sector and the prediction to be kept
+  # Fade-out of the Doppler cost at low speed (little information, biased towards zero): its
+  # weight goes from 0 at doppler_fade_min_vel to 1 at doppler_fade_max_vel (m/s, predicted speed)
+  doppler_fade_min_vel: 1.0
+  doppler_fade_max_vel: 2.0
 gp:
   lengthscale_az: 2.0
   lengthscale_range: 4.0
