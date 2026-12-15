@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Run DRO over every Boreas sequence in a folder, then evaluate the results.
+"""Run DRO over every sequence in a dataset folder, then evaluate the results.
 
 `dro_node` learns its output sequence folder from the first `RadarInfo` message and
 never re-initializes, so a batch run cannot reuse a single node across sequences: this
 script starts a fresh `dro_node` per sequence, waits for it to log "DRO ready" (which
 can take ~30s when torch compilation is enabled), replays the sequence with
-`boreas_player`, then tears the node down before moving on.
+`dataset_player`, then tears the node down before moving on.
 
 Example:
-    python3 run_boreas_batch.py -d /home/clegentil/Documents/data/boreas_2
+    python3 run_batch.py -d /home/clegentil/Documents/data/boreas_2
 
 By default it replays offline (`-r 0`, i.e. the player publishes as fast as DRO can
 consume), writes to <repo>/output/poses/<sequence_id>/ (the same tree mode_launch.py
-uses), and runs boreas_eval.py at the end. The DRO config used is copied next to the
+uses), and runs evaluate.py at the end. The DRO config used is copied next to the
 results (config_dro.yaml).
 """
 
@@ -30,6 +30,9 @@ import threading
 import time
 
 REPO_ROOT = osp.dirname(osp.abspath(__file__))
+sys.path.insert(0, osp.join(REPO_ROOT, "dre"))
+from radar_datasets import DATASETS  # noqa: E402
+
 DEFAULT_OUTPUT_PATH = osp.join(REPO_ROOT, "output", "poses")
 # The config dro_node reads (through the package's share folder, symlinked with
 # --symlink-install)
@@ -39,15 +42,16 @@ DRO_CONFIG = osp.join(REPO_ROOT, "config", "config_dro.yaml")
 # data. Starting the player before then just means the first scans get dropped.
 READY_MARKER = "DRO ready"
 
-# boreas_player logs one of these per radar frame it publishes; it's the only place the
+# dataset_player logs one of these per radar frame it publishes; it's the only place the
 # sequence length is known, so it doubles as the progress source.
 FRAME_RE = re.compile(r"Publishing radar frame (\d+) / (\d+)")
 
 
-def find_sequences(data_dir, requested):
+def find_sequences(data_dir, requested, dataset):
+    adapters = [c for c in DATASETS if dataset in (None, c.name)]
     available = sorted(
         d for d in os.listdir(data_dir)
-        if d.startswith("boreas-") and osp.isdir(osp.join(data_dir, d))
+        if any(c.matches(osp.join(data_dir, d)) for c in adapters)
     )
     if not requested:
         return available
@@ -287,9 +291,12 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
             player_env = dict(os.environ)
             player_env["PYTHONUNBUFFERED"] = "1"
             player_env["RCUTILS_LOGGING_BUFFERED_STREAM"] = "0"
+            player_cmd = ["ros2", "run", "dre", "dataset_player",
+                          "-p", sequence_path, "-r", str(args.playback_rate)]
+            if args.dataset:
+                player_cmd += ["-d", args.dataset]
             player_proc = subprocess.Popen(
-                ["ros2", "run", "dre", "boreas_player",
-                 "-p", sequence_path, "-r", str(args.playback_rate)],
+                player_cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -311,16 +318,16 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
                 if abort:
                     progress.finish()
                     print(f"  {abort} Aborting this sequence and moving on.")
-                    stop_process_group(player_proc, "boreas_player")
+                    stop_process_group(player_proc, "dataset_player")
                     return False
             finally:
                 # Covers the case where wait() was interrupted by Ctrl-C
-                stop_process_group(player_proc, "boreas_player")
+                stop_process_group(player_proc, "dataset_player")
                 player_reader.join(timeout=5.0)
                 progress.finish()
 
             if player_proc.returncode != 0:
-                print(f"  boreas_player exited with code {player_proc.returncode} "
+                print(f"  dataset_player exited with code {player_proc.returncode} "
                       f"(see {log_path}).")
         finally:
             stop_process_group(dro_proc, "dro_node")
@@ -345,17 +352,20 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Run DRO over every Boreas sequence in a folder and evaluate it.",
+        description="Run DRO over every sequence in a dataset folder and evaluate it.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("-d", "--data_dir", required=True,
-                        help="Folder containing the boreas-* sequence folders")
+                        help="Folder containing the sequence folders")
+    parser.add_argument("--dataset", default=None,
+                        choices=[c.name for c in DATASETS],
+                        help="Dataset adapter (default: detected per sequence)")
     parser.add_argument("-o", "--output_path", default=DEFAULT_OUTPUT_PATH,
                         help="Root folder for the per-sequence DRO output")
     parser.add_argument("-s", "--sequences", nargs="+", default=None,
                         help="Only run these sequence IDs (default: all of them)")
     parser.add_argument("-r", "--playback_rate", type=float, default=0.0,
-                        help="boreas_player playback rate; 0 means offline (no waiting "
+                        help="dataset_player playback rate; 0 means offline (no waiting "
                              "between frames)")
     parser.add_argument("--skip_existing", action="store_true",
                         help="Skip sequences that previously ran to completion (resume a "
@@ -368,14 +378,11 @@ def main():
                         help="Abort a sequence if no radar frame is processed for this "
                              "many seconds (0 disables the stall watchdog)")
     parser.add_argument("--no_eval", action="store_true",
-                        help="Only run the sequences, don't run boreas_eval.py afterwards")
-    parser.add_argument("--gt_path", default=None,
-                        help="Ground-truth folder passed to boreas_eval.py "
-                             "(default: same as --data_dir)")
+                        help="Only run the sequences, don't run evaluate.py afterwards")
     parser.add_argument("--no_progress", action="store_true",
                         help="Don't print the per-frame progress readout")
     parser.add_argument("-v", "--verbose", action="store_true",
-                        help="Echo dro_node's and boreas_player's output to the terminal "
+                        help="Echo dro_node's and dataset_player's output to the terminal "
                              "as well as the log (replaces the progress readout)")
     args = parser.parse_args()
 
@@ -384,9 +391,9 @@ def main():
     if not osp.isdir(data_dir):
         raise SystemExit(f"Data folder {data_dir} does not exist.")
 
-    sequences = find_sequences(data_dir, args.sequences)
+    sequences = find_sequences(data_dir, args.sequences, args.dataset)
     if not sequences:
-        raise SystemExit(f"No boreas-* sequence folders found in {data_dir}.")
+        raise SystemExit(f"No sequence folders found in {data_dir}.")
 
     log_dir = osp.join(output_path, "logs")
     os.makedirs(log_dir, exist_ok=True)
@@ -432,8 +439,10 @@ def main():
 
     print(f"\n{'=' * 70}")
     print("Running evaluation ...")
-    eval_cmd = [sys.executable, osp.join(REPO_ROOT, "boreas_eval.py"),
-                output_path, args.gt_path or data_dir]
+    eval_cmd = [sys.executable, osp.join(REPO_ROOT, "evaluate.py"), output_path,
+                "--data", data_dir, "--seq", *succeeded, *skipped]
+    if args.dataset:
+        eval_cmd += ["--dataset", args.dataset]
     eval_ret = subprocess.call(eval_cmd)
     return eval_ret if eval_ret else (0 if not failed else 1)
 

@@ -1,0 +1,2 @@
+# CANOE dataset support (on top of requirements.txt)
+asrl-pycanoe @ git+https://github.com/utiasASRL/pycanoe@488bc4e5ebb32c5a27491625d6b257f530556ad9

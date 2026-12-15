@@ -13,7 +13,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -119,7 +121,10 @@ class PogoNode : public rclcpp::Node {
                     "/boreas/radar_info"))
             {
                 std::string sequence_id = radar_info_msg.sequence_id;
+                output_loops_path_ = output_traj_path_ + sequence_id + "/loop_closures.csv";
                 output_traj_path_ = output_traj_path_ + sequence_id + "/pose_graph_traj.txt";
+                std::filesystem::create_directories(std::filesystem::path(output_loops_path_).parent_path());
+                std::ofstream(output_loops_path_) << "t_i,t_j,x,y,theta\n";
                 RCLCPP_INFO(get_logger(), "Got radar info, sequence_id='%s'", sequence_id.c_str());
             } else {
                 throw std::runtime_error("Timed out waiting for radar_info message.");
@@ -237,6 +242,10 @@ class PogoNode : public rclcpp::Node {
                 yawFromQuaternion(q.x, q.y, q.z, q.w)
             };
 
+            // Pose of scan t1 in the frame of scan t0 (timestamps in us)
+            std::ofstream(output_loops_path_, std::ios::app) << std::setprecision(10)
+                << t0 << "," << t1 << "," << relative_pose[0] << "," << relative_pose[1] << "," << relative_pose[2] << "\n";
+
             pose_graph_->addLoopClosureEdge(t0, t1, relative_pose);
             pose_graph_->optimize();
             pose_graph_->printLastPose();
@@ -253,6 +262,7 @@ class PogoNode : public rclcpp::Node {
         std::string loop_topic_;
         bool save_traj_on_shutdown_ = false;
         std::string output_traj_path_;
+        std::string output_loops_path_;
         double default_bias_prior_ = 0.0;
 
         int64_t last_odom_time_ = 0;

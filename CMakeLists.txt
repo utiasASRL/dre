@@ -37,9 +37,21 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/dre/ba/include/
 )
 
 install(PROGRAMS
-  dre/boreas_player.py
+  dre/dataset_player.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME dataset_player
+)
+
+# Former name of dataset_player
+install(PROGRAMS
+  dre/dataset_player.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME boreas_player
+)
+
+install(DIRECTORY dre/radar_datasets
+  DESTINATION lib/${PROJECT_NAME}
+  PATTERN "__pycache__" EXCLUDE
 )
 
 install(PROGRAMS
