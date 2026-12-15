@@ -1,5 +1,6 @@
 #include <ba/solver/ba_solver.hpp>
 #include <iostream>
+#include <limits>
 #include <chrono>
 #include <algorithm>
 #include <omp.h>
@@ -368,8 +369,10 @@ void DrBASolver::update_poses() {
     }
     std::vector<int> scan_id_list = scan_manager_.get_all_scan_ids();
     std::vector<lgmath::se2::Transformation> updated_poses;
+    std::vector<int64_t> timestamps;
     // Add first fixed pose to updated poses
     updated_poses.push_back(scan_manager_.get_scan(scan_id_list[0])->pose2d());
+    timestamps.push_back(scan_manager_.get_scan(scan_id_list[0])->timestamp());
     for (int scan_idx = 1; scan_idx < scan_manager_.num_scans(); scan_idx++) {
         // Extract delta for this scan
         int state_idx = (scan_idx - 1) * 3;
@@ -378,9 +381,10 @@ void DrBASolver::update_poses() {
         auto scan = scan_manager_.get_scan(scan_id_list[scan_idx]);
         scan->update_pose(delta_xi);
         updated_poses.push_back(scan->pose2d());
+        timestamps.push_back(scan->timestamp());
     }
     // Update map poses
-    voxel_map_.set_poses(scan_id_list, updated_poses);
+    voxel_map_.set_poses(timestamps, updated_poses);
 }
 
 void DrBASolver::update_map() {
@@ -482,11 +486,6 @@ void DrBASolver::optimize() {
     std::cout << "Number of tiles: " << tiles_.size() << std::endl;
     std::cout << "Tiling time: " << std::chrono::duration<double>(end - start).count() << " s" << std::endl;
 
-    // Compute initial RMSE
-    result_.add_rmse(scan_manager_.compute_pose_rmse());
-    result_.add_ate(scan_manager_.compute_ate());
-    result_.add_epe(scan_manager_.compute_epe());
-    std::cout << "Initial Pose Errors (ATE, EPE, RMSE: x, y, yaw): " << scan_manager_.compute_ate() << " | " << scan_manager_.compute_epe() << " | " << scan_manager_.compute_pose_rmse().transpose() << std::endl;
     double downsample_factor = 1.0;
     int num_cost_rises = 0;
 
@@ -502,8 +501,12 @@ void DrBASolver::optimize() {
 
         if (iter > 0 && iter > opts_.num_coarse_iterations && cost_ > prev_cost_) {
             if (num_cost_rises >= opts_.max_cost_increases) {
+                result_.add_cost(cost_, false, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
                 std::cout << "Stopping optimization due to repeated cost increases." << std::endl;
-                cost_ = prev_cost_; // Revert to previous cost since we failed to find a better solve
+                // Revert to the best poses
+                del_x_ = -del_x_;
+                update_poses();
+                cost_ = prev_cost_;
                 break;
             }
             num_cost_rises++;
@@ -523,6 +526,7 @@ void DrBASolver::optimize() {
 
             // Try a new update!
             update_poses();
+            result_.add_cost(cost_, false, alpha_, del_x_.norm());
 
             // Retry with new step
             iter--;
@@ -537,8 +541,7 @@ void DrBASolver::optimize() {
             end =  std::chrono::high_resolution_clock::now();
             avg_solve_time += std::chrono::duration<double>(end - start).count();
             if (!success) continue;
-            // Save cost
-            result_.add_cost(cost_);
+            result_.add_cost(cost_, true, alpha_, del_x_.norm());
         }
 
         // Update poses
@@ -549,13 +552,10 @@ void DrBASolver::optimize() {
 
         // std::cout << "Cost: " << cost_ << std::endl;
         std::cout << "----------------------------------------" << std::endl;
-        std::cout << "Pose Errors (ATE, EPE, RMSE: x, y, yaw): " << scan_manager_.compute_ate() << " | " << scan_manager_.compute_epe() << " | " << scan_manager_.compute_pose_rmse().transpose() << std::endl;
+        std::cout << "Cost: " << cost_ << " | |delta|: " << del_x_.norm() << std::endl;
         std::cout << "Average Times (s): Construct Problem: " << (avg_construct_time / static_cast<double>(iter + 1))
                   << " | Solve: " << (avg_solve_time / static_cast<double>(iter + 1))
                   << " | Update Poses: " << (avg_update_time / static_cast<double>(iter + 1)) << std::endl;
-        result_.add_rmse(scan_manager_.compute_pose_rmse());
-        result_.add_ate(scan_manager_.compute_ate());
-        result_.add_epe(scan_manager_.compute_epe());
         if (save_results_)
             result_.save_full_result();
 
@@ -569,9 +569,6 @@ void DrBASolver::optimize() {
         }
     }
 
-    // Construct problem for final cost
-    // construct_problem(downsample_factor);
-    result_.add_cost(cost_);
     std::cout << "Final Cost: " << cost_ << std::endl;
 
     // Update map

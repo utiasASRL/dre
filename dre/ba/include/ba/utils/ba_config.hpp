@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <yaml-cpp/yaml.h>
 #include <filesystem>
 
@@ -44,8 +45,8 @@ struct BAOptions {
     double voxel_res = 1.0;        // meters
     std::string seq_id;
     bool save_H = false;   // whether to save the visualization of the Hessian, overwrittten each iteration if true
-    std::string solver = "drba";  // 'combined' or 'drba'
-    std::string init_poses = "gt";  // 'pogo' or 'gt', 'dro'
+    std::string init_poses = "pogo";  // 'pogo', 'dro' or 'file'
+    fs::path init_poses_file;         // trajectory file ("t_us x y theta" rows) used when init_poses is 'file'
     double init_translation_std = 0.0; // m
     double init_rotation_std = 0.0;    // degrees
     std::vector<std::pair<int, int>> frame_ranges = {{0, -1}}; // pairs of (start_frame, end_frame) to consider for mapping, -1 for end_frame means last frame
@@ -62,72 +63,27 @@ struct BAOptions {
     OptimizationOptions optimization_opts;
 };
 
-struct MappingOptions {
-    double voxel_res = 1.0;        // meters
-    std::string seq_id;
-    std::string pose_source = "gt"; // 'estimate', 'gt', 'pogo', 'dro'
-    double init_translation_std = 0.0; // m
-    double init_rotation_std = 0.0;    // degrees
-    fs::path estimate_location;
-    std::vector<std::pair<int, int>> frame_ranges = {{0, -1}}; // pairs of (start_frame, end_frame) to consider for mapping, -1 for end_frame means last frame
-
-    // Keyframing
-    double max_kf_dist = 2.0;    // meters
-    double max_kf_rot = 10.0;    // degrees
-    bool fix_first_scan = true;
-
-    // Frame processing
-    FrameProcessingOptions frame_processing_opts;
-
-    // Map optimization
-    OptimizationOptions optimization_opts;
-};
-
-struct LocalizationOptions {
-    std::string seq_id;
-    std::string map_seq_id;
-    fs::path map_location;
-    int start_frame = 0;
-    int end_frame = -1; // -1 means last frame
-    bool use_odometry_prior = false;
-    double odom_translation_std = 0.1; // m
-    double odom_rotation_std = 0.1;    // degrees
-
-    // Frame processing
-    FrameProcessingOptions frame_processing_opts;
-
-    // Localization optimization
-    OptimizationOptions optimization_opts;
-};
-
 struct Options {
     int num_threads = 1;
     int seed = -1; // random seed for reproducibility, <0 for random
 
-    // Data paths
-    fs::path data_path;
+    // Folder holding one subfolder of DRO/PoGO outputs per sequence
     fs::path meas_path;
 
     // Output parameters
     fs::path output_path;
-    bool visualize_result = true;
+    bool visualize_result = false;
     bool save_result = true;
 
     // BA parameters
     BAOptions ba_opts;
-
-    // Mapping parameters
-    MappingOptions map_opts;
-
-    // Localization parameters
-    LocalizationOptions loc_opts;
 };
 
 OptimizationOptions load_optimization_options(const YAML::Node& config);
 FrameProcessingOptions load_frame_processing_options(const YAML::Node& config);
 BAOptions load_ba_options(const YAML::Node& config);
-MappingOptions load_mapping_options(const YAML::Node& config);
-LocalizationOptions load_localization_options(const YAML::Node& config);
-Options load_options(const YAML::Node& config);
+
+// Relative paths in the config are resolved against base_dir
+Options load_options(const YAML::Node& config, const fs::path& base_dir = {});
 
 } // namespace ba

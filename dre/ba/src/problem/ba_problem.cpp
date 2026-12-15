@@ -17,23 +17,31 @@ void BAProblem::init_seq_id() {
     seq_id_ = opts_.ba_opts.seq_id;
 }
 
+fs::path BAProblem::init_poses_file() const {
+    const std::string& source = opts_.ba_opts.init_poses;
+    const fs::path seq_path = opts_.meas_path / seq_id_;
+    if (source == "pogo") return ba::pogo_traj_file(seq_path);
+    if (source == "dro") return ba::dro_traj_file(seq_path);
+    if (source == "file") {
+        if (opts_.ba_opts.init_poses_file.empty()) {
+            throw std::invalid_argument("init_poses is 'file' but init_poses_file is not set");
+        }
+        return opts_.ba_opts.init_poses_file;
+    }
+    throw std::invalid_argument("Invalid init_poses option: " + source + " (expected 'pogo', 'dro' or 'file')");
+}
+
 void BAProblem::get_scan_indeces() {
     std::cout << "Selecting scan indices based on frame ranges..." << std::endl;
 
-    // Load groundtruth poses
-    std::vector<lgmath::se3::Transformation> all_gt_poses;
-    std::vector<double> all_gt_times;
-    ba::load_groundtruth_poses_and_times(opts_.data_path / seq_id_, all_gt_poses, all_gt_times);
-
-    // Load pogo poses
-    std::vector<lgmath::se3::Transformation> all_pogo_poses;
-    std::vector<double> all_pogo_times;
-    ba::load_pogo_poses_and_times(opts_.meas_path / seq_id_, all_pogo_poses, all_pogo_times);
-
-    // Load DRO poses
-    std::vector<lgmath::se3::Transformation> all_dro_poses;
-    std::vector<double> all_dro_times;
-    ba::load_dro_poses_and_times(opts_.meas_path / seq_id_, all_dro_poses, all_dro_times);
+    // Load the trajectory the scan poses are initialized from
+    const fs::path init_file = init_poses_file();
+    std::cout << "Initial poses from: " << init_file.string() << std::endl;
+    std::vector<lgmath::se3::Transformation> all_init_poses;
+    std::vector<double> all_init_times;
+    ba::load_poses_and_times(init_file, all_init_poses, all_init_times);
+    int num_outside_traj = 0;
+    bool anchor_set = false;
 
     // Initialize looping through trajectory
     lgmath::se3::Transformation T_est_abs_0(Eigen::Matrix4d(Eigen::Matrix4d::Identity()));
@@ -99,20 +107,12 @@ void BAProblem::get_scan_indeces() {
         int64_t timestamp = std::stoll(path.stem().string()); // in microseconds
         double timestamp_seconds = timestamp / 1e6; // convert to seconds
 
-        // Load in gt pose
-        lgmath::se3::Transformation T_gt_abs = ba::get_interpolated_pose(all_gt_poses, all_gt_times, timestamp_seconds);
-
-        // Load in initial guess pose
-        lgmath::se3::Transformation T_est_abs;
-        if (opts_.ba_opts.init_poses == "pogo") {
-            T_est_abs = ba::get_interpolated_pose(all_pogo_poses, all_pogo_times, timestamp_seconds);
-        } else if (opts_.ba_opts.init_poses == "gt") {
-            T_est_abs = ba::get_interpolated_pose(all_gt_poses, all_gt_times, timestamp_seconds);
-        } else if (opts_.ba_opts.init_poses == "dro") {
-            T_est_abs = ba::get_interpolated_pose(all_dro_poses, all_dro_times, timestamp_seconds);
-        } else {
-            throw std::invalid_argument("Invalid init_poses option: " + opts_.ba_opts.init_poses);
+        // Scans outside the time span of the initial trajectory have no initial pose
+        if (timestamp_seconds < all_init_times.front() || timestamp_seconds > all_init_times.back()) {
+            num_outside_traj++;
+            continue;
         }
+        lgmath::se3::Transformation T_est_abs = ba::get_interpolated_pose(all_init_poses, all_init_times, timestamp_seconds);
 
         if (num_loaded != 0) {
             // Temp, only load scans close to frame 0 in translation
@@ -136,9 +136,9 @@ void BAProblem::get_scan_indeces() {
             pose_priors_[{kf_prev_id, num_checked}] = T_kf_rel;
         }
         // Always want to root map in first pose, whether we use it or not
-        if (num_checked == 0) {
+        if (!anchor_set) {
             T_est_0_abs_ = T_est_abs;
-            T_gt_0_abs_ = T_gt_abs;
+            anchor_set = true;
         }
 
         // We've decided this is a keyframe!
@@ -154,9 +154,12 @@ void BAProblem::get_scan_indeces() {
         // Add to list of scan indices to load
         scan_indices_.push_back(num_checked);
         T_est_abs_list_.push_back(T_est_abs);
-        T_gt_abs_list_.push_back(T_gt_abs);
 
         num_loaded++;
+    }
+
+    if (num_outside_traj > 0) {
+        std::cout << "Skipped " << num_outside_traj << " scans outside the initial trajectory's time span." << std::endl;
     }
 
     // Sort scan indices
@@ -165,21 +168,6 @@ void BAProblem::get_scan_indeces() {
 
 void BAProblem::init_scans() {
     std::cout << "Loading scans..." << std::endl;
-
-    // Load groundtruth poses
-    std::vector<lgmath::se3::Transformation> all_gt_poses;
-    std::vector<double> all_gt_times;
-    ba::load_groundtruth_poses_and_times(opts_.data_path / seq_id_, all_gt_poses, all_gt_times);
-
-    // Load pogo poses
-    std::vector<lgmath::se3::Transformation> all_pogo_poses;
-    std::vector<double> all_pogo_times;
-    ba::load_pogo_poses_and_times(opts_.meas_path / seq_id_, all_pogo_poses, all_pogo_times);
-
-    // Load DRO poses
-    std::vector<lgmath::se3::Transformation> all_dro_poses;
-    std::vector<double> all_dro_times;
-    ba::load_dro_poses_and_times(opts_.meas_path / seq_id_, all_dro_poses, all_dro_times);
 
     // Initialize uniform distribution for noise
     std::uniform_real_distribution<double> translation_dist(-opts_.ba_opts.init_translation_std, opts_.ba_opts.init_translation_std);
@@ -194,10 +182,6 @@ void BAProblem::init_scans() {
         lgmath::se3::Transformation T_est_rel = T_est_0_abs_.inverse() * T_est_abs_list_[i];
         T_est_rel = T_est_rel.toSE2().toSE3();
 
-        // Load in gt pose
-        lgmath::se3::Transformation T_gt_rel = T_gt_0_abs_.inverse() * T_gt_abs_list_[i];
-        T_gt_rel = T_gt_rel.toSE2().toSE3();
-
         // Load in image paths
         const auto& img_path = img_paths_[i];
         std::optional<fs::path> cumul_img_path = std::nullopt;
@@ -210,7 +194,7 @@ void BAProblem::init_scans() {
 
         // Add noise to initial pose estimate if specified
         if (i != 0 && (opts_.ba_opts.init_translation_std > 0.0 || opts_.ba_opts.init_rotation_std > 0.0)) {
-            // Add noise to gt pose sampled from uniform distribution
+            // Add noise sampled from a uniform distribution
             Eigen::Vector3d noise;
             noise << translation_dist(rng), translation_dist(rng), rotation_dist(rng);
             lgmath::se3::Transformation T_noise = lgmath::se2::Transformation(noise).toSE3();
@@ -222,7 +206,6 @@ void BAProblem::init_scans() {
                                                         opts_.ba_opts.frame_processing_opts.local_map_res,
                                                         opts_.ba_opts.optimization_opts,
                                                         T_est_rel,
-                                                        T_gt_rel,
                                                         img_path,
                                                         cumul_img_path);
         if (opts_.ba_opts.fix_first_scan && i == 0) {
@@ -237,11 +220,12 @@ void BAProblem::init_scans() {
 void BAProblem::init_map() {
     // Create voxel_map
     voxel_map_ = VoxelMap(opts_.ba_opts.voxel_res);
+    voxel_map_.set_sequence_id(seq_id_);
     // Initialize voxel map around all scans
     std::cout << "Initializing voxel map..." << std::endl;
     for (int scan_id : scan_manager_.get_all_scan_ids()) {
         auto scan = scan_manager_.get_scan(scan_id);
-        voxel_map_.init_map(scan->pose(), opts_.ba_opts.frame_processing_opts.max_dist, scan_id);
+        voxel_map_.init_map(scan->pose(), opts_.ba_opts.frame_processing_opts.max_dist, scan->timestamp());
     }
 
     std::pair<double, double> x_bounds = voxel_map_.x_bounds();
@@ -259,8 +243,8 @@ void BAProblem::finalize() {
         result_.save_full_result();
 
     // Visualize results
-    if (opts_.visualize_result)
-        result_.visualize_all_results();
+    if (opts_.save_result && opts_.visualize_result)
+        result_.visualize();
 }
 
 }   // namespace ba

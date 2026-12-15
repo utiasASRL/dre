@@ -41,21 +41,15 @@ public:
     PriorMap& pose_priors() { return pose_priors_; }
     bool is_initialized() const { return initialized_; }
     std::string seq_id() const { return seq_id_; }
-    std::string type() const { return type_; }
 
     // Shared functions
     void preload_images();
 
 protected:
-    Problem(std::string type, Options& opts)
-                : type_(type),
-                    opts_(opts),
-                    voxel_map_((type == "ba") ? opts.ba_opts.voxel_res :
-                                (type == "map") ? opts.map_opts.voxel_res :
-                                1.0),
-                    scan_manager_((type == "ba") ? opts_.ba_opts.optimization_opts.max_loaded_scans :
-                                    (type == "map") ? opts_.map_opts.optimization_opts.max_loaded_scans :
-                                    (type == "loc") ? opts_.loc_opts.optimization_opts.max_loaded_scans : 1.0),
+    explicit Problem(Options& opts)
+                : opts_(opts),
+                    voxel_map_(opts.ba_opts.voxel_res),
+                    scan_manager_(opts.ba_opts.optimization_opts.max_loaded_scans),
                     result_(voxel_map_, scan_manager_, opts_.output_path),
                     initialized_(false) {
                 }
@@ -73,7 +67,6 @@ protected:
         }
     }
 
-    std::string type_; // "ba", "map", or "loc"
     Options& opts_;
     std::string seq_id_;
     VoxelMap voxel_map_;
@@ -89,10 +82,8 @@ protected:
     std::vector<fs::path> cumul_paths_;
     std::vector<int64_t> timestamps_;
     std::vector<lgmath::se3::Transformation> T_est_abs_list_;
-    std::vector<lgmath::se3::Transformation> T_gt_abs_list_;
 
     lgmath::se3::Transformation T_est_0_abs_;
-    lgmath::se3::Transformation T_gt_0_abs_;
 };
 
 

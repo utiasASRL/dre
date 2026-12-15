@@ -162,8 +162,10 @@ class ModeNode(Node):
 
         self.declare_parameter("mode", "dro")
         self.declare_parameter("headless", False)
+        self.declare_parameter("save_ba_inputs", False)
         mode = self.get_parameter("mode").get_parameter_value().string_value
         self.headless_ = self.get_parameter("headless").get_parameter_value().bool_value
+        self.save_ba_inputs_ = self.get_parameter("save_ba_inputs").get_parameter_value().bool_value
         self.mode_table_ = MODE_TABLE
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -235,6 +237,8 @@ class ModeNode(Node):
         # proc.pid IS the node process.
         exe_path = os.path.join(get_package_prefix(package), "lib", package, executable)
         cmd = [exe_path] + list(extra_args)
+        if executable == "dro_node" and self.save_ba_inputs_:
+            cmd += ["-p", "save_ba_inputs:=true"]
         self.get_logger().info(f"Starting node '{executable}': {' '.join(cmd)}")
 
         # New process group (defense-in-depth): if the node itself ever spawns

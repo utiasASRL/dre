@@ -70,6 +70,12 @@ Not started by `mode_launch.py` — run manually alongside a pipeline, or replac
 | `mapping_node` | C++ | Incrementally builds an inverse-variance-weighted voxel map from DRO's local maps and keeps it corrected against pose-graph updates, saving `voxel_map.bin` and keyframe images to disk periodically |
 | `map_viz_node` | Python | Renders the on-disk voxel map (whichever `/map_path` it is pointed at) as an image topic, with an optional live pose overlay |
 
+### Dr-BA (offline bundle adjustment)
+
+| Program | Language | Role |
+|---------|----------|------|
+| `dr_ba` | C++ | Jointly optimizes the keyframe poses and the voxel map of a recorded sequence from the local maps DRO saved, starting from the Dr-PoGO (or DRO) trajectory |
+
 ### DRL (localization against a pre-built map)
 
 | Node | Language | Role |
@@ -152,6 +158,7 @@ ros2 launch dre mode_launch.py mode:=mapping
 |----------|---------|--------------|
 | `mode` | `dro` | Which pipeline to run: `dro`, `pogo`, `mapping`, or `localization` (see `mode_node.py`'s `MODE_TABLE`) |
 | `headless` | `false` | If `true`, skip RViz for the chosen mode |
+| `save_ba_inputs` | `false` | If `true`, DRO also saves the local maps, their poses and cumulative returns used by offline Dr-BA (see below) |
 
 | Mode | Nodes started | Use case |
 |------|---------------|----------|
@@ -213,6 +220,11 @@ By default it replays offline (`-r 0`, no waiting between frames), writes to `ou
 | `-d`, `--data_dir` | *(required)* | Folder containing the sequence folders |
 | `--dataset` | detected | Dataset adapter |
 | `-o`, `--output_path` | `output/poses` | Root folder for the per-sequence DRO output |
+| `--start_frame`, `--nb_frames` | `0`, all | Only replay part of each sequence |
+| `--mode` | `dro` | `dro` runs DRO alone; `pogo` also runs loop closure and the pose graph (Dr-PoGO) |
+| `--ba_inputs` | `false` | Also save the inputs of offline Dr-BA (several GB per sequence) |
+| `--pogo_startup_delay` | `10` | Seconds to let the `pogo`-mode nodes start after DRO is ready |
+| `--pogo_settle` | `60` | Seconds to keep the `pogo`-mode nodes running after the replay, for in-flight loop closures |
 | `-s`, `--sequences` | all | Only run these sequence IDs |
 | `-r`, `--playback_rate` | `0.0` | `dataset_player` playback rate; `0` means offline |
 | `--skip_existing` | `false` | Skip sequences that previously ran to completion (resume a batch); sequences that stalled or crashed are re-run |
@@ -261,6 +273,27 @@ Point `config/config_loc.yaml`'s `map_path` at a `voxel_map.bin` produced by a p
 ros2 launch dre mode_launch.py mode:=localization
 ```
 
+### 5. Build a map offline with Dr-BA
+
+Dr-BA refines a whole recorded sequence at once. It needs DRO's local maps, their poses and cumulative returns, and the Dr-PoGO trajectory to start from, all saved in one run with `save_ba_inputs`:
+```bash
+python3 run_batch.py -d /path/to/boreas_data -s <sequence_id> --mode pogo --ba_inputs
+# or, with live playback: ros2 launch dre mode_launch.py mode:=pogo save_ba_inputs:=true
+```
+Keep the default offline playback (`-r 0`): saving adds about 100 ms per scan, so in real time DRO falls behind and drops scans ("dropping oldest radar" in its log).
+
+Then run the bundle adjustment, with `config/ba/ba_config.yaml` (its `seq_id` or the second argument picks the sequence):
+```bash
+ros2 run dre dr_ba [config.yaml] [sequence_id]
+```
+It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (both relative to the config file, set by `data.meas_path` and `output.output_path`). `init_poses` chooses the starting trajectory: `pogo`, `dro`, or `file` for any `timestamp(us) x y theta` file given in `init_poses_file`. Dr-BA uses no ground truth; evaluate its trajectory like the others:
+```bash
+python3 evaluate.py output/ba --data /path/to/boreas_data
+```
+`dr_ba` loads every keyframe overlapping a tile at once and stops if that is more than `max_loaded_scans` (it prints "Max scans in a tile"): lower `tile_size` (same result, split finer) or raise `max_loaded_scans`. A full Boreas sequence (about 1250 keyframes) needed 217 scans per tile with 100 m tiles and 168 with 75 m, about 16 GB, and about 10 min per iteration on 16 threads.
+
+The resulting `voxel_map.bin` can be used for localization (step 4).
+
 ## Configuration
 
 All YAML config files live under `config/`.
@@ -273,6 +306,7 @@ All YAML config files live under `config/`.
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
 | `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `initial_pose`, scan-blurring and optimization parameters |
+| `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages
 
@@ -292,7 +326,12 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `pose_graph_traj.txt`: Pose-graph optimized trajectory in `timestamp(us) x y theta` format.
 - `loop_closures.csv`: Accepted loop closures, as the pose (`x y theta`) of scan `t_j` in the frame of scan `t_i`.
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
+- `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
+
+`dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. With `visualize: true` it also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
+
+A `voxel_map.bin` holds, little endian: the sequence ID (`uint32` length then UTF-8 bytes), the resolution (`double`), the number of poses and of voxels (`uint32` each), each pose the map was built from (`int64` timestamp in µs, `double` x, y, yaw), then each voxel (`int32` x and y indices, `double` intensity). `dre/ba/voxel_map_io.py` reads it in Python. Maps and trajectories are in the radar frame (z down on Boreas and CANOE), so the viewers and `evaluate.py`'s plots always flip y and yaw to show them from above (axis labelled `-y`).
 
 (The legacy `dre_launch.py`/`mapping_launch.py` instead default to the install space, under `<ros2_ws>/install/dre/share/dre/<sequence_id>/`, with the map tree rooted at `output/boreas-live/` via their `map_output_path` argument.)
 

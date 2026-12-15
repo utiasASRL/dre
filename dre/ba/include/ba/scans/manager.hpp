@@ -83,7 +83,7 @@ public:
         }
         // Ensure we do not exceed max_loaded_scans_
         if (load_scan_ids.size() > max_loaded_scans_) {
-            throw std::runtime_error("ScanManager: Trying to load " + std::to_string(scans_.size()) + 
+            throw std::runtime_error("ScanManager: Trying to load " + std::to_string(load_scan_ids.size()) + 
                                         " scans with max_loaded_scans set to " + std::to_string(max_loaded_scans_));
         }
 
@@ -139,106 +139,6 @@ public:
         for (const auto& kv : scans_) {
             kv.second->apply_noise_to_pose(pos_stddev, yaw_stddev);
         }
-    }
-
-    // Compute RMSE of all scan poses compared to groundtruth (SE2: x, y, yaw)
-    Eigen::Matrix<double, 3, 1> compute_pose_rmse() const {
-        if (scans_.empty()) {
-            return Eigen::Matrix<double, 3, 1>::Zero();
-        }
-        Eigen::Matrix<double, 3, 1> rmse = Eigen::Matrix<double, 3, 1>::Zero();
-        for (const auto& kv : scans_) {
-            if (kv.second->is_fixed()) {
-                continue;
-            }
-            Eigen::Matrix<double, 6, 1> err = kv.second->pose_error();
-            rmse(0) += err(0) * err(0); // x
-            rmse(1) += err(1) * err(1); // y
-            rmse(2) += err(5) * err(5); // yaw
-        }
-        rmse /= static_cast<double>(num_active_scans());
-        rmse = rmse.cwiseSqrt();
-        rmse(2) *= (180.0 / M_PI); // convert yaw to degrees
-        return rmse;
-    }
-
-    double compute_epe() const {
-        if (scans_.empty()) {
-            return 0.0;
-        }
-        // Get first and last scan poses
-        auto first_scan = scans_.at(idx_to_id_.front());
-        auto last_scan = scans_.at(idx_to_id_.back());
-        auto T_0 = first_scan->pose();
-        auto T_N = last_scan->pose();
-        auto T_gt_0 = first_scan->gt_pose();
-        auto T_gt_N = last_scan->gt_pose();
-        
-        // Compute EPE
-        auto T_est_epe = T_gt_0.inverse() * T_gt_N;
-        auto T_gt_epe = T_0.inverse() * T_N;
-        auto T_epe_err = T_est_epe.inverse() * T_gt_epe;
-        double epe = T_epe_err.r_ab_inb().head<2>().norm();
-        return epe;
-    }
-
-    double compute_ate() const {
-        if (scans_.empty()) {
-            return 0.0;
-        }
-        // Load in array of xy positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_positions(2, num_scans());
-        Eigen::Matrix<double, 2, Eigen::Dynamic> gt_positions(2, num_scans());
-        int idx = 0;
-        for (const auto& kv : scans_) {
-            lgmath::se2::Transformation T_est = kv.second->pose2d();
-            lgmath::se2::Transformation T_gt = kv.second->gt_pose2d();
-            est_positions(0, idx) = T_est.r_ab_inb()(0);
-            est_positions(1, idx) = T_est.r_ab_inb()(1);
-            gt_positions(0, idx) = T_gt.r_ab_inb()(0);
-            gt_positions(1, idx) = T_gt.r_ab_inb()(1);
-            idx++;
-        }
-
-        // Get centroids
-        Eigen::Vector2d est_centroid = est_positions.rowwise().mean();
-        Eigen::Vector2d gt_centroid = gt_positions.rowwise().mean();
-
-        // Center the positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_centered = est_positions.colwise() - est_centroid;
-        Eigen::Matrix<double, 2, Eigen::Dynamic> gt_centered = gt_positions.colwise() - gt_centroid;
-
-        // Compute covariance matrix
-        Eigen::Matrix2d H = gt_centered * est_centered.transpose();
-
-        // SVD
-        Eigen::JacobiSVD<Eigen::Matrix2d> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
-        Eigen::Matrix2d R = svd.matrixV() * svd.matrixU().transpose();
-
-        // Correct for reflection
-        if (R.determinant() < 0) {
-            Eigen::Matrix2d V = svd.matrixV();
-            V.col(1) *= -1;
-            R = V * svd.matrixU().transpose();
-        }
-
-        // Compute translation
-        Eigen::Vector2d t = est_centroid - R * gt_centroid;
-
-        // Apply transformation to estimated positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_aligned = (R * gt_positions).colwise() + t;
-
-        // Compute ATE
-        double ate = 0.0;
-        for (int i = 0; i < num_scans(); ++i) {
-            double ate_contribution = (est_aligned.col(i) - gt_positions.col(i)).squaredNorm();
-            int pose_id = idx_to_id_.at(i);
-            scans_.at(pose_id)->set_ate_error(std::sqrt(ate_contribution));
-            ate += (est_aligned.col(i) - est_positions.col(i)).squaredNorm();
-        }
-        ate = std::sqrt(ate / static_cast<double>(num_scans()));
-
-        return ate;
     }
 
     ScanManager deep_copy() const {

@@ -12,20 +12,8 @@ void Problem::preload_images() {
     }
     std::cout << "Preloading images for sequence: " << seq_id_ << std::endl;
 
-    FrameProcessingOptions proc_opts;
-    bool use_cumul_thresh = false;
-    if (type_ == "ba") {
-        proc_opts = opts_.ba_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.ba_opts.optimization_opts.use_cumul_thresh;
-    } else if (type_ == "map") {
-        proc_opts = opts_.map_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.map_opts.optimization_opts.use_cumul_thresh;
-    } else if (type_ == "loc") {
-        proc_opts = opts_.loc_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.loc_opts.optimization_opts.use_cumul_thresh;
-    } else {
-        throw std::invalid_argument("Unknown problem type: " + type_);
-    }
+    const FrameProcessingOptions& proc_opts = opts_.ba_opts.frame_processing_opts;
+    const bool use_cumul_thresh = opts_.ba_opts.optimization_opts.use_cumul_thresh;
 
     // Set up temporary folder for Gaussian-blurred images to be stored
     fs::path temp_dir = opts_.meas_path / seq_id_ / "blurred";

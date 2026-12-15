@@ -31,8 +31,6 @@ public:
 	// Pose accessors
 	const lgmath::se3::Transformation &pose() const { return pose_; }
 	const lgmath::se2::Transformation pose2d() const { return pose_.toSE2(); }
-	const lgmath::se3::Transformation &gt_pose() const { return gt_pose_; }
-	const lgmath::se2::Transformation gt_pose2d() const { return gt_pose_.toSE2(); }
 
 	// Update pose
 	void update_pose(const Eigen::Matrix<double, 6, 1> &delta_xi) {
@@ -48,9 +46,6 @@ public:
 
 	void set_pose(const lgmath::se3::Transformation &new_pose) {
 		pose_ = new_pose;
-	}
-	void set_gt_pose(const lgmath::se3::Transformation &new_gt_pose) {
-		gt_pose_ = new_gt_pose;
 	}
 
 	void apply_noise_to_pose(double pos_stddev, double yaw_stddev) {
@@ -68,20 +63,6 @@ public:
 		// Apply noise
 		pose_ = pose_ * T_noise;
 	}
-
-	// Compute pose error (SE3)
-	Eigen::Matrix<double, 6, 1> pose_error() const {
-		lgmath::se3::Transformation T_err = gt_pose_.inverse() * pose_;
-		// Pick off x, y, z, roll, pitch, yaw
-		Eigen::Matrix<double, 3, 1> trans_err = T_err.r_ab_inb();
-		Eigen::Matrix<double, 3, 1> rot_err = T_err.vec().tail<3>();
-		Eigen::Matrix<double, 6, 1> pose_err;
-		pose_err << trans_err, rot_err;
-		return pose_err;
-	}
-
-	void set_ate_error(double ate) { ate_error_ = ate; }
-	double get_ate_error() const { return ate_error_; }
 
 	// Set fixed flag
 	void set_fixed(bool fixed) { fixed_ = fixed; }
@@ -104,16 +85,13 @@ public:
 	virtual bool data_loaded() const = 0;
 
 protected:
-	Scan(int64_t timestamp, int scan_id, const double meas_std, const lgmath::se3::Transformation &pose,
-		 const lgmath::se3::Transformation &gt_pose)
-		: timestamp_(timestamp), id_(scan_id), meas_std_(meas_std), pose_(pose), gt_pose_(gt_pose) {}
+	Scan(int64_t timestamp, int scan_id, const double meas_std, const lgmath::se3::Transformation &pose)
+		: timestamp_(timestamp), id_(scan_id), meas_std_(meas_std), pose_(pose) {}
 
 	int64_t timestamp_;
 	int id_;
 	double meas_std_;
 	lgmath::se3::Transformation pose_;
-	lgmath::se3::Transformation gt_pose_;
-	double ate_error_ = 0.0;
 	bool fixed_ = false;
 };
 

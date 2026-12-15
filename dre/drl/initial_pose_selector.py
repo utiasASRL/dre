@@ -2,7 +2,7 @@
 """Interactive pose selector for initialization. Click on the map to set initial pose."""
 
 import os
-import struct
+import sys
 import time
 import cv2
 import numpy as np
@@ -20,6 +20,10 @@ from scipy.spatial.transform import Rotation as R
 
 from dre.msg import DRLEstimate
 
+# Shared voxel map reader, next to this script once installed
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "ba"))
+from voxel_map_io import load_voxel_map, rasterize, to_display, voxel_dict  # noqa: E402
+
 # init_mode="auto": pause between chunk publishes so they're visible one-by-one in
 # rviz instead of flashing by faster than the eye can follow.
 AUTO_CHUNK_PUBLISH_DELAY_S = 0.05
@@ -34,28 +38,6 @@ AUTO_CHUNK_MIN_SPACING_M = 40.0
 # from config_dro.yaml dynamically once the auto-init pipeline is wired up end to end.
 AUTO_LOCAL_MAP_RES = 0.1          # m/pixel, matches DRO's local_map_res
 AUTO_MAX_LOCAL_MAP_RANGE = 100.0  # meters (half-width), matches DRO's max_local_map_range
-
-
-def load_voxel_map(file_path):
-    """Load voxel map and return resolution, voxels, and mapping-node poses."""
-    voxels = {}
-    poses = []
-    with open(file_path, "rb") as f:
-        res, = struct.unpack("<d", f.read(8))
-        num_poses, = struct.unpack("<I", f.read(4))
-        num_voxels, = struct.unpack("<I", f.read(4))
-        pose_fmt = struct.Struct("<idddd")
-        for _ in range(num_poses):
-            pose_id, x, y, yaw, ate = pose_fmt.unpack(f.read(pose_fmt.size))
-            poses.append((pose_id, x, y, yaw, ate))
-        vox_fmt = struct.Struct("<iid")
-        for _ in range(num_voxels):
-            data = f.read(vox_fmt.size)
-            if len(data) < vox_fmt.size:
-                break
-            x, y, intensity = vox_fmt.unpack(data)
-            voxels[(x, y)] = intensity
-    return res, voxels, poses
 
 
 def rasterize_voxel_grid(voxels, res):
@@ -163,30 +145,15 @@ class InitialPoseSelectorNode(Node):
 
         # Load map
         self.get_logger().info(f"Loading voxel map: {self.map_path_}")
-        self.res_, self.voxels_, _ = load_voxel_map(self.map_path_)
-        self.get_logger().info(f"Loaded {len(self.voxels_)} voxels, res={self.res_:.3f} m")
+        voxel_map = load_voxel_map(self.map_path_)
+        self.res_ = voxel_map.res
+        self.get_logger().info(f"Loaded {len(voxel_map.voxels)} voxels, res={self.res_:.3f} m")
 
-        # Setup map extent for coordinate conversion
-        # Flip y for correct orientation, matching map_viz_node/loc_viz_node
-        keys = np.asarray(list(self.voxels_.keys()), dtype=np.int32)
-        self.ix_min_ = keys[:, 0].min()
-        self.ix_max_ = keys[:, 0].max()
-        self.iy_min_ = -keys[:, 1].max()
-        self.iy_max_ = -keys[:, 1].min()
-
-        # Create interactive plot
         self.fig_, self.ax_ = plt.subplots(figsize=(10, 10))
         self.fig_.suptitle("Click on map to set initial pose (x, y)\nClose window when done")
 
-        # Rasterize map (y index flipped to match the flipped extent above)
-        vals = np.asarray([self.voxels_.get((x, -y), 0.0) for x in range(self.ix_min_, self.ix_max_ + 1)
-                          for y in range(self.iy_min_, self.iy_max_ + 1)], dtype=np.float32)
-        vals = np.clip(vals, 0.0, 0.6) / 0.3
-        img = vals.reshape((self.ix_max_ - self.ix_min_ + 1, self.iy_max_ - self.iy_min_ + 1))
-
-        extent = [self.ix_min_ * self.res_, (self.ix_max_ + 1) * self.res_,
-                  self.iy_min_ * self.res_, (self.iy_max_ + 1) * self.res_]
-
+        img, extent = rasterize(voxel_map.voxels, self.res_)
+        img = np.nan_to_num(img)
         self.ax_.imshow(img.T, origin="lower", cmap="magma_r", vmin=0.0, vmax=1.0,
                        extent=extent, interpolation="nearest")
         self.ax_.set_xlim(extent[0], extent[1])
@@ -259,7 +226,8 @@ class InitialPoseSelectorNode(Node):
         pose in the prior map. This is just the chunking step for now — nothing is fed into
         raplace yet, chunks are written to disk so they can be inspected directly."""
         self.get_logger().info(f"Loading voxel map: {self.map_path_}")
-        self.res_, self.voxels_, poses = load_voxel_map(self.map_path_)
+        voxel_map = load_voxel_map(self.map_path_)
+        self.res_, self.voxels_, poses = voxel_map.res, voxel_dict(voxel_map.voxels), voxel_map.poses
         self.get_logger().info(
             f"Loaded {len(self.voxels_)} voxels, {len(poses)} mapping-node poses, res={self.res_:.3f} m"
         )
@@ -281,7 +249,7 @@ class InitialPoseSelectorNode(Node):
 
         chunk_centers = np.empty((0, 2), dtype=np.float64)
         num_written = 0
-        for pose_id, x, y, yaw, ate in poses:
+        for t, x, y, yaw in poses:
             if chunk_centers.shape[0] > 0:
                 dists = np.hypot(chunk_centers[:, 0] - x, chunk_centers[:, 1] - y)
                 if dists.min() < AUTO_CHUNK_MIN_SPACING_M:
@@ -291,7 +259,7 @@ class InitialPoseSelectorNode(Node):
             chunk = render_local_map_chunk(
                 grid, ix_min, iy_max, self.res_, x, y, AUTO_LOCAL_MAP_RES, AUTO_MAX_LOCAL_MAP_RANGE
             )
-            cv2.imwrite(os.path.join(out_dir, f"{pose_id}.png"), chunk)
+            cv2.imwrite(os.path.join(out_dir, f"{t}.png"), chunk)
 
             stamp = self.get_clock().now().to_msg()
             chunk_msg = self.bridge_.cv2_to_imgmsg(chunk, encoding="mono8")
@@ -332,7 +300,7 @@ class InitialPoseSelectorNode(Node):
 
         if not self.selecting_orientation_:
             # First click: set position (in flipped plot space) and enter orientation selection mode
-            self.get_logger().info(f"Position selected: x={x_world:.2f}, y={-y_world:.2f}")
+            self.get_logger().info("Position selected: x={:.2f}, y={:.2f}".format(*to_display(x_world, y_world)))
             self.get_logger().info("Now drag mouse to set orientation, then click to confirm")
             self.selected_pose_ = (x_world, y_world)
             self.selecting_orientation_ = True
@@ -349,10 +317,7 @@ class InitialPoseSelectorNode(Node):
             dy = y_world - y_plot
             yaw_plot = np.arctan2(dy, dx)
 
-            # Map is displayed y-flipped, so convert back to the true world frame
-            x_pos = x_plot
-            y_pos = -y_plot
-            yaw = -yaw_plot
+            x_pos, y_pos, yaw = to_display(x_plot, y_plot, yaw_plot)
 
             self.get_logger().info(f"Orientation confirmed: yaw={np.degrees(yaw):.1f}°")
 
@@ -412,8 +377,8 @@ class InitialPoseSelectorNode(Node):
                 head_width=0.2, head_length=0.1, fc="cyan", ec="cyan", alpha=0.7
             )
 
-            # Calculate and display yaw angle (negate to show the true world-frame yaw)
-            yaw = -np.degrees(np.arctan2(dy, dx))
+            # Yaw in the map frame
+            yaw = np.degrees(to_display(dx, dy, np.arctan2(dy, dx))[2])
             self.fig_.suptitle(f"Click on map to set initial pose (x, y)\nDrag to set orientation | Yaw: {yaw:.1f}°")
 
         self.fig_.canvas.draw_idle()

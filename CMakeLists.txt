@@ -23,6 +23,7 @@ find_package(OpenMP REQUIRED)
 
 find_package(std_msgs REQUIRED)
 find_package(message_filters REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 
 # Build the vendored Dr-BA library
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/dre/ba ba_build)
@@ -166,6 +167,25 @@ install(PROGRAMS
   dre/ba/map_viz_node.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME map_viz_node
+)
+
+# Offline Dr-BA over the outputs DRO/PoGO save with save_ba_inputs
+add_executable(dr_ba
+  dre/ba/app/dr_ba.cpp
+)
+ament_target_dependencies(dr_ba ament_index_cpp)
+target_link_libraries(dr_ba ba OpenMP::OpenMP_CXX)
+if(TARGET yaml-cpp::yaml-cpp)
+  target_link_libraries(dr_ba yaml-cpp::yaml-cpp)
+else()
+  target_link_libraries(dr_ba yaml-cpp)
+endif()
+install(TARGETS dr_ba DESTINATION lib/${PROJECT_NAME})
+
+# Voxel map reader shared by the Python nodes
+install(FILES
+  dre/ba/voxel_map_io.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 add_executable(loc_node

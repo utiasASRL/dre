@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <ba/map/voxel_map.hpp>
 #include <iostream>
+#include <filesystem>
 #include <lgmath/se2/Transformation.hpp>
 
 TEST(VoxelMapTests, ValidateObjectCreation) {
@@ -117,4 +118,37 @@ TEST(VoxelMapTests, ValidateVoxelSortingWithDownsampling) {
     ASSERT_EQ(downsampled_keys.size(), 2);
     downsampled_keys = voxel_map.get_sorted_keys_downsampled(0.25);
     ASSERT_EQ(downsampled_keys.size(), 1);
+}
+TEST(VoxelMapTests, ValidateSaveLoadRoundTrip) {
+    ba::VoxelMap voxel_map(0.5);
+    voxel_map.set_sequence_id("boreas-2024-12-03-12-54");
+    voxel_map.add_single_voxel(-3, 7, 0.25);
+    voxel_map.add_single_voxel(4, -1, 0.75);
+    std::vector<int64_t> timestamps = {1733248462204684, 1733248474443103};
+    std::vector<lgmath::se2::Transformation> poses = {
+        lgmath::se2::Transformation(Eigen::Vector3d(0.0, 0.0, 0.0)),
+        lgmath::se2::Transformation(Eigen::Vector3d(4.5, -1.25, 0.3))};
+    voxel_map.set_poses(timestamps, poses);
+
+    const std::string path = (std::filesystem::temp_directory_path() / "ba_test_voxel_map.bin").string();
+    voxel_map.save_to_file(path);
+    ba::VoxelMap loaded(path);
+    std::filesystem::remove(path);
+
+    EXPECT_EQ(loaded.sequence_id(), "boreas-2024-12-03-12-54");
+    EXPECT_DOUBLE_EQ(loaded.res(), 0.5);
+    ASSERT_EQ(loaded.size(), 2);
+    EXPECT_DOUBLE_EQ(loaded.at({-3, 7}), 0.25);
+    EXPECT_DOUBLE_EQ(loaded.at({4, -1}), 0.75);
+    ASSERT_EQ(loaded.pose_timestamps(), timestamps);
+    ASSERT_EQ(loaded.poses().size(), 2);
+    for (size_t i = 0; i < poses.size(); ++i) {
+        EXPECT_TRUE(loaded.poses()[i].matrix().isApprox(poses[i].matrix(), 1e-12));
+    }
+}
+
+TEST(VoxelMapTests, ValidateSetPosesSizeMismatch) {
+    ba::VoxelMap voxel_map(1.0);
+    std::vector<lgmath::se2::Transformation> poses(2);
+    EXPECT_THROW(voxel_map.set_poses({1}, poses), std::invalid_argument);
 }

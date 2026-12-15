@@ -4,6 +4,7 @@
 Each results folder holds one folder per sequence, as written by the nodes:
   <seq>/odometry_result/<seq>.txt   DRO, time + 3x4 T_radar_world per row
   <seq>/pose_graph_traj.txt         Dr-PoGO, time x y theta per row
+  <seq>/ba_traj.txt                 Dr-BA keyframes, time x y theta per row
   <seq>/loop_closures.csv           accepted loop closures (optional)
 Ground truth comes from the dataset adapter of <data>/<seq>, interpolated at the result
 timestamps. All metrics are 2D:
@@ -34,7 +35,7 @@ sys.path.insert(0, osp.join(osp.dirname(osp.abspath(__file__)), "dre"))
 from radar_datasets import open_sequence  # noqa: E402
 from radar_datasets.base import require  # noqa: E402
 
-COLORS = {"DRO": "orange", "PoGO": "blue", "GT": "red", "loop": "green"}
+COLORS = {"DRO": "orange", "PoGO": "blue", "BA": "purple", "GT": "red", "loop": "green"}
 
 
 # ---------------------------------------------------------------- loading
@@ -92,7 +93,10 @@ def kitti(gt, est, step):
     err, lengths = odometry.calc_sequence_errors(list(np.linalg.inv(gt)), list(np.linalg.inv(est)), step, 2)
     if not err:
         return np.nan, np.nan
-    t, r, _, _ = odometry.get_stats(err, lengths)
+    try:
+        t, r, _, _ = odometry.get_stats(err, lengths)
+    except ZeroDivisionError:  # trajectory shorter than the longest segment length
+        return np.nan, np.nan
     return t, r
 
 
@@ -125,13 +129,18 @@ def evaluate(gt_times, gt_poses, times, poses):
 
 
 # ---------------------------------------------------------------- plots
+def view(xy):
+    """Trajectories are in the radar frame (z down): flip y for a view from above."""
+    return xy[..., 0], -xy[..., 1]
+
+
 def plot_aligned(traj, method, path):
     plt.figure(figsize=(6, 6))
-    plt.plot(*traj["aligned"].T, color=COLORS[method], label=method, linewidth=0.5)
-    plt.plot(*traj["gt"].T, color=COLORS["GT"], label="GT", linewidth=0.5, linestyle="--")
+    plt.plot(*view(traj["aligned"]), color=COLORS[method], label=method, linewidth=0.5)
+    plt.plot(*view(traj["gt"]), color=COLORS["GT"], label="GT", linewidth=0.5, linestyle="--")
     plt.legend(loc="upper left")
     plt.xlabel("x (m)")
-    plt.ylabel("y (m)")
+    plt.ylabel("-y (m)")
     plt.axis("equal")
     plt.savefig(path)
     plt.close()
@@ -140,18 +149,18 @@ def plot_aligned(traj, method, path):
 def plot_trajectories(trajs, loops, seq, path):
     plt.figure(figsize=(6, 6))
     first = next(iter(trajs.values()))
-    plt.plot(*first["gt"].T, color=COLORS["GT"], label="GT", linewidth=0.5, linestyle="--")
+    plt.plot(*view(first["gt"]), color=COLORS["GT"], label="GT", linewidth=0.5, linestyle="--")
     for method, traj in trajs.items():
-        plt.plot(*traj["est"].T, color=COLORS[method], label=method, linewidth=0.5)
+        plt.plot(*view(traj["est"]), color=COLORS[method], label=method, linewidth=0.5)
     if loops is not None and "DRO" in trajs:
         dro = trajs["DRO"]
         for k, pair in enumerate(loops):
             idx = np.searchsorted(dro["t"], pair).clip(0, len(dro["t"]) - 1)
-            plt.plot(*dro["est"][idx].T, color=COLORS["loop"], alpha=0.5, linewidth=0.5,
+            plt.plot(*view(dro["est"][idx]), color=COLORS["loop"], alpha=0.5, linewidth=0.5,
                      label="Loop closure" if k == 0 else None)
     plt.legend(loc="upper left")
     plt.xlabel("x (m)")
-    plt.ylabel("y (m)")
+    plt.ylabel("-y (m)")
     plt.axis("equal")
     plt.title(seq)
     plt.savefig(path)
@@ -171,7 +180,8 @@ def evaluate_sequence(seq_dir, sequence, plots):
 
     seq = sequence.sequence_id
     sources = {"DRO": (osp.join(seq_dir, "odometry_result", seq + ".txt"), load_dro),
-               "PoGO": (osp.join(seq_dir, "pose_graph_traj.txt"), load_pogo)}
+               "PoGO": (osp.join(seq_dir, "pose_graph_traj.txt"), load_pogo),
+               "BA": (osp.join(seq_dir, "ba_traj.txt"), load_pogo)}
     rows, trajs = {}, {}
     for method, (path, load) in sources.items():
         if osp.exists(path):

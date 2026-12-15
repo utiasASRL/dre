@@ -139,6 +139,13 @@ class DroNode(Node):
                 )
 
 
+        # Save everything offline Dr-BA needs (local maps, their poses and cumulative returns)
+        self.declare_parameter('save_ba_inputs', False)
+        if self.get_parameter('save_ba_inputs').get_parameter_value().bool_value:
+            dro_opts['log']['save_local_maps'] = True
+            dro_opts['log']['save_cumulative_image'] = True
+            self.get_logger().info("Saving Dr-BA inputs (local maps, odometry_2d, cumulated returns)")
+
         self.dro = Dro(dro_opts, self)
         self.dro_opts = dro_opts
         self.save_diagnostics = dro_opts['log']['save_diagnostics']

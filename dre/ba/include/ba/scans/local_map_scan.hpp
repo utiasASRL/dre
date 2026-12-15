@@ -25,10 +25,9 @@ public:
         double local_map_res,
         const OptimizationOptions& opts,
         const lgmath::se3::Transformation& pose,
-        const lgmath::se3::Transformation& gt_pose,
         const fs::path& img_path,
         std::optional<fs::path> cumul_img_path = std::nullopt)
-        : Scan(timestamp, scan_id, opts.meas_std, pose, gt_pose),
+        : Scan(timestamp, scan_id, opts.meas_std, pose),
         res_(local_map_res),
         range_factor_(opts.range_factor),
         cumul_thresh_(opts.cumul_thresh),
@@ -75,9 +74,8 @@ public:
         double local_map_res,
         const OptimizationOptions& opts,
         const lgmath::se3::Transformation& pose,
-        const lgmath::se3::Transformation& gt_pose,
         const Eigen::MatrixXf& local_map)
-        : Scan(timestamp, scan_id, opts.meas_std, pose, gt_pose),
+        : Scan(timestamp, scan_id, opts.meas_std, pose),
         res_(local_map_res),
         range_factor_(opts.range_factor),
         cumul_thresh_(opts.cumul_thresh),

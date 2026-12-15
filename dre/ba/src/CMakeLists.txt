@@ -12,3 +12,6 @@ target_include_directories(ba
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include>
         $<INSTALL_INTERFACE:include>
 )
+
+# Folder of the map plotting script run when visualization is enabled
+target_compile_definitions(ba PRIVATE DR_BA_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")

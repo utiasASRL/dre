@@ -13,6 +13,7 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[{
             "mode": LaunchConfiguration("mode"),
             "headless": LaunchConfiguration("headless"),
+            "save_ba_inputs": LaunchConfiguration("save_ba_inputs"),
         }],
     )
 
@@ -27,6 +28,11 @@ def generate_launch_description() -> LaunchDescription:
                 "headless",
                 default_value="false",
                 description="If true, skip UI nodes (e.g. rviz) for the chosen mode",
+            ),
+            DeclareLaunchArgument(
+                "save_ba_inputs",
+                default_value="false",
+                description="If true, DRO also saves the local maps, their poses and cumulative returns used by offline Dr-BA",
             ),
             mode_node,
         ]

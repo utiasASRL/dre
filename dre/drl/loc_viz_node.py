@@ -2,7 +2,8 @@
 """ROS2 node: visualizes localization with scan overlay and pose estimate."""
 
 import array
-import struct
+import os
+import sys
 from collections import deque
 from pathlib import Path
 from typing import Union
@@ -26,6 +27,10 @@ from message_filters import Subscriber, TimeSynchronizer
 
 from dre.msg import DRLEstimate
 
+# Shared voxel map reader, next to this script once installed
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "ba"))
+from voxel_map_io import load_voxel_map, rasterize, to_display  # noqa: E402
+
 
 def _get_config_path() -> Path:
     """Get the path to config_loc.yaml in the installed package share dir."""
@@ -42,56 +47,9 @@ def _load_config(path: Union[str, Path]) -> dict:
 
 
 def _load_voxel_map(path: str):
-    """Load voxel_map.bin and return (img, extent) ready for imshow.
-
-    Replicates the rasterization from render_localization_video_frames:
-      - intensities clipped to [0, 0.6] and rescaled so 0.3 → 1.0
-      - y-axis flipped to match visualization convention
-    Returns:
-        img    : 2-D float array (NaN where no voxel), shape (W, H) for imshow .T
-        extent : [xmin, xmax, ymin, ymax] in metres
-        res    : voxel resolution in metres
-    """
-    voxels = {}
-    with open(path, "rb") as f:
-        res, = struct.unpack("<d", f.read(8))
-        num_poses, = struct.unpack("<I", f.read(4))
-        num_voxels, = struct.unpack("<I", f.read(4))
-
-        pose_struct = struct.Struct("<idddd")
-        for _ in range(num_poses):
-            f.read(pose_struct.size)  # skip poses — not needed for background
-
-        voxel_struct = struct.Struct("<iid")
-        for _ in range(num_voxels):
-            data = f.read(voxel_struct.size)
-            if len(data) < voxel_struct.size:
-                break
-            x, y, intensity = voxel_struct.unpack(data)
-            voxels[(x, y)] = intensity
-
-    keys = np.asarray(list(voxels.keys()), dtype=np.int32)
-    vals = np.asarray(list(voxels.values()), dtype=np.float32)
-
-    vals = np.clip(vals, 0.0, 0.6)
-    vals = vals / 0.3  # matches render_localization_video_frames normalisation
-
-    ix, iy = keys[:, 0], keys[:, 1]
-    iy = -iy  # flip y for correct orientation
-
-    ix_min, ix_max = ix.min(), ix.max()
-    iy_min, iy_max = iy.min(), iy.max()
-
-    img = np.full((ix_max - ix_min + 1, iy_max - iy_min + 1), np.nan)
-    img[ix - ix_min, iy - iy_min] = vals
-
-    extent = [
-        ix_min * res,
-        (ix_max + 1) * res,
-        iy_min * res,
-        (iy_max + 1) * res,
-    ]
-    return img, extent
+    """(img, extent) of a voxel_map.bin, ready for imshow(img.T, origin="lower")."""
+    voxel_map = load_voxel_map(path)
+    return rasterize(voxel_map.voxels, voxel_map.res)
 
 
 def _quat_to_yaw(qx, qy, qz, qw):
@@ -317,10 +275,7 @@ class LocVizNode(Node):
         else:
             mx, my, myaw = rx, ry, ryaw
 
-        # Same y-flip convention as the estimate: visualization frame vs. map frame.
-        ox = mx
-        oy = -my
-        oyaw = -myaw
+        ox, oy, oyaw = to_display(mx, my, myaw)
 
         self._odom_tri.set_xy(_triangle_pts(ox, oy, oyaw, self.veh_len, self.veh_wid))
 
@@ -359,11 +314,7 @@ class LocVizNode(Node):
         if self._scan_im is None:
             self._init_scan_artist(H, W)
 
-        # The visualization frame has y flipped relative to the map frame,
-        # matching voxel_map.py convention (est_ys = -est_ys).
-        ex = estimate_msg.x
-        ey = -estimate_msg.y
-        eyaw = -estimate_msg.theta
+        ex, ey, eyaw = to_display(estimate_msg.x, estimate_msg.y, estimate_msg.theta)
 
         # --- Add pose to history and update trail ---
         self.pose_history_.append((ex, ey, eyaw))
