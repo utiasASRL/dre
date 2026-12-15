@@ -224,7 +224,7 @@ class Dro():
         self.imgDopplerInterpAndJacobian = torch.compile(self.imgDopplerInterpAndJacobian, dynamic=True)
         self.dopplerOffsetCosts = torch.compile(self.dopplerOffsetCosts, dynamic=True)
         self.cartToLocalMapIDSparse = torch.compile(self.cartToLocalMapIDSparse, dynamic=True)
-        self.moveLocalMap = torch.compile(self.moveLocalMap, dynamic=True)
+        self.warpLocalMap = torch.compile(self.warpLocalMap, dynamic=True)
 
         # Warm up compiled callables so compile happens during initialization.
         nb_azimuths = opts['radar']['nb_azimuths']
@@ -253,7 +253,6 @@ class Dro():
         dirs[:, 1] = torch.sin(self.azimuths)
         self.vel_to_bin_vec = self.vel_to_bin * dirs
         self.chirp_up = True
-        self.prev_chirp_up = True
 
         # Build Doppler sparse tensors using the same odometryStep preparation logic.
         if self.use_doppler:
@@ -434,85 +433,15 @@ class Dro():
             scan_t0 = (last_scan_time + scan_duration) if drop else int(timestamps[0])
 
 
-            # Update the pose and the local map
+            # Move the pose and the local map (fused up to the previous scan) to the beginning of the current scan
             if self.step_counter > 0:
-                # Get the velocities and positions of the previous scan's azimuths
-                vel_body, prev_scan_pos, prev_scan_rot = self.motion_model.getVelPosRot(self.state_init, with_jac=False)
-
-                # Get delta pose from the beginning of the previous scan to the beginning of the current scan
                 frame_pos, frame_rot = self.motion_model.getPosRotSingle(self.state_init, scan_t0)
 
-                # Update the current position and rotation
                 rot_mat = torch.tensor([[torch.cos(self.current_rot), -torch.sin(self.current_rot)], [torch.sin(self.current_rot), torch.cos(self.current_rot)]]).to(self.device)
                 self.current_pos = self.current_pos + rot_mat @ frame_pos.double()
                 self.current_rot = self.current_rot + frame_rot.double()
 
-                # Prepare the local map (undistort the previous scan, project it and the local map 
-                # to the beginning of the current scan, and update the local map)
-                # Get the shift for each line 
-                shift = (vel_body.reshape((-1,1,2)) @ self.vel_to_bin_vec.reshape((-1,2,1))).squeeze()
-                per_line_shift = shift/2.0
-                if not self.prev_chirp_up:
-                    per_line_shift = -per_line_shift
-                if self.use_doppler:
-                    per_line_shift[1::2] *= -1
-                
-                torch.cuda.synchronize()
-                temp_t1 = time.time()
-                # Correct for the Doppler shift
-                prev_shifted = self.perLineInterpolation(self.polar_intensity[:,:self.max_id], per_line_shift)
-
-
-
-                rot_mats_transposed = torch.concatenate((torch.cos(prev_scan_rot), torch.sin(prev_scan_rot), -torch.sin(prev_scan_rot), torch.cos(prev_scan_rot)), dim=1).reshape((-1,2,2))
-                prev_scan_pos = prev_scan_pos.reshape((-1,2,1))
-                pos = rot_mats_transposed@(-prev_scan_pos + frame_pos.reshape((-1,2,1))) 
-                rot = -prev_scan_rot + frame_rot
-
-
-                polar_coord_corrected = self.polarCoordCorrection(pos, rot)
-                polar_az = polar_coord_corrected[:,:,0] - self.azimuths[0]
-                polar_az = torch.where(polar_az < 0, polar_az + 2*torch.pi, polar_az) * ((self.nb_azimuths) / (2*torch.pi))
-                polar_coord_corrected = torch.stack((polar_az, (polar_coord_corrected[:,:,1] - (res/2.0)) / res), dim=2)
-                prev_shifted = torch.concatenate((prev_shifted, prev_shifted[0,:].unsqueeze(0)), dim=0)
-                polar_target = self.bilinearInterpolation(prev_shifted, polar_coord_corrected)
-
-
-                # Get the coordinates of the local map in the undistorted polar image
-                temp_polar_to_interp = self.prepareLocalMapPolarCoords(self.local_map_polar, res)
-                polar_target = torch.concatenate((polar_target, polar_target[0,:].unsqueeze(0)), dim=0)
-                local_map_update = self.bilinearInterpolation(polar_target, temp_polar_to_interp)
-
-
-                # Update the local map
-                if self.step_counter == 1:
-                    self.local_map = local_map_update
-                else:
-                    self.moveLocalMap(frame_pos, frame_rot)
-                    self.local_map = self.one_minus_alpha * self.local_map + self.alpha * local_map_update
-
-
-                # Publish/write the local map and cumulative returns for dr_pogo.
-                # The cumulative image is only needed by mapping_node (live) or
-                # for saving to disk (offline datasets); skip its computation
-                # entirely when no one wants it (e.g. localization mode) since
-                # it costs a second GPU->CPU sync on top of the local map's.
-                to_publish_local_map = (self.local_map.clip(0, 1) * 255.0).to(torch.uint8).detach().cpu().numpy()
-                current_xy_theta = np.array([self.current_pos[0].item(), self.current_pos[1].item(), self.current_rot.item()])
-                local_map_update_cumulative = None
-                if self.save_cumulative_image or self.node.cumulativeReturnsNeeded():
-                    prev_shifted_cumulative = torch.cumsum(prev_shifted, dim=1)
-                    polar_target_cumulative = self.bilinearInterpolation(prev_shifted_cumulative, polar_coord_corrected)
-                    polar_target_cumulative = torch.concatenate((polar_target_cumulative, polar_target_cumulative[0,:].unsqueeze(0)), dim=0)
-                    local_map_update_cumulative = self.bilinearInterpolation(polar_target_cumulative, temp_polar_to_interp).detach().cpu().numpy().clip(0, 255).astype(np.uint8)
-                    self.node.publishCumulativeReturns(local_map_update_cumulative, timestamps[0])
-
-                self.node.publishLocalMap(to_publish_local_map, current_xy_theta, timestamps[0])
-                if self.save_local_maps:
-                    self.node.writeLocalMap(to_publish_local_map, current_xy_theta, timestamps[0])
-                if self.save_cumulative_image:
-                    self.node.writeCumulativeImage(local_map_update_cumulative, timestamps[0])
-
+                self.moveLocalMap(frame_pos, frame_rot)
 
                 # Blur and normalise the local map
                 self.local_map_blurred = torchvision.transforms.functional.gaussian_blur(self.local_map.unsqueeze(0).unsqueeze(0), 3).squeeze()
@@ -668,7 +597,8 @@ class Dro():
             self.nb_doppler_residuals = int(self.temp_even_img_sparse.shape[0]) if self.use_doppler else 0
             self.nb_direct_residuals = int(self.polar_intensity_sparse.shape[0]) if self.step_counter > 0 else 0
 
-            self.prev_chirp_up = self.chirp_up
+            self.updateLocalMap(radar_data['timestamp'], res)
+
             self.step_counter += 1
             return result.detach().cpu().numpy()
 
@@ -1352,14 +1282,78 @@ class Dro():
 
 
 
+    # Fuse the current scan into the local map (at the beginning of the scan), then publish
+    # the local map and its pose at the scan timestamp `stamp`
+    def updateLocalMap(self, stamp, res):
+        with torch.no_grad():
+            vel_body, scan_pos, scan_rot = self.motion_model.getVelPosRot(self.state_init, with_jac=False)
+
+            # Doppler shift correction of each azimuth
+            shift = (vel_body.reshape((-1,1,2)) @ self.vel_to_bin_vec.reshape((-1,2,1))).squeeze()
+            per_line_shift = shift/2.0
+            if not self.chirp_up:
+                per_line_shift = -per_line_shift
+            if self.use_doppler:
+                per_line_shift[1::2] *= -1
+            shifted = self.perLineInterpolation(self.polar_intensity[:,:self.max_id], per_line_shift)
+
+            # Undistort the scan to the beginning of the scan
+            rot_mats_transposed = torch.concatenate((torch.cos(scan_rot), torch.sin(scan_rot), -torch.sin(scan_rot), torch.cos(scan_rot)), dim=1).reshape((-1,2,2))
+            pos = rot_mats_transposed @ (-scan_pos.reshape((-1,2,1)))
+            rot = -scan_rot
+            polar_coord_corrected = self.polarCoordCorrection(pos, rot)
+            polar_az = polar_coord_corrected[:,:,0] - self.azimuths[0]
+            polar_az = torch.where(polar_az < 0, polar_az + 2*torch.pi, polar_az) * ((self.nb_azimuths) / (2*torch.pi))
+            polar_coord_corrected = torch.stack((polar_az, (polar_coord_corrected[:,:,1] - (res/2.0)) / res), dim=2)
+            shifted = torch.concatenate((shifted, shifted[0,:].unsqueeze(0)), dim=0)
+            polar_target = self.bilinearInterpolation(shifted, polar_coord_corrected)
+
+            # Project it in the local map and fuse it
+            temp_polar_to_interp = self.prepareLocalMapPolarCoords(self.local_map_polar, res)
+            polar_target = torch.concatenate((polar_target, polar_target[0,:].unsqueeze(0)), dim=0)
+            local_map_update = self.bilinearInterpolation(polar_target, temp_polar_to_interp)
+            if self.step_counter == 0:
+                self.local_map = local_map_update
+            else:
+                self.local_map = self.one_minus_alpha * self.local_map + self.alpha * local_map_update
+
+            # Local map and pose at the scan timestamp
+            rel_pos, rel_rot = self.motion_model.getPosRotSingle(self.state_init, stamp)
+            local_map = self.warpLocalMap(self.local_map, rel_pos, rel_rot)
+            rot_mat = torch.tensor([[torch.cos(self.current_rot), -torch.sin(self.current_rot)], [torch.sin(self.current_rot), torch.cos(self.current_rot)]]).to(self.device)
+            xy = self.current_pos + rot_mat @ rel_pos.double()
+            xy_theta = np.array([xy[0].item(), xy[1].item(), (self.current_rot + rel_rot.double()).item()])
+            local_map = (local_map.clip(0, 1) * 255.0).to(torch.uint8).cpu().numpy()
+
+            # Cumulative returns of the scan (only computed when used)
+            cumulative = None
+            if self.save_cumulative_image or self.node.cumulativeReturnsNeeded():
+                polar_target_cumulative = self.bilinearInterpolation(torch.cumsum(shifted, dim=1), polar_coord_corrected)
+                polar_target_cumulative = torch.concatenate((polar_target_cumulative, polar_target_cumulative[0,:].unsqueeze(0)), dim=0)
+                cumulative = self.bilinearInterpolation(polar_target_cumulative, temp_polar_to_interp)
+                cumulative = self.warpLocalMap(cumulative, rel_pos, rel_rot).cpu().numpy().clip(0, 255).astype(np.uint8)
+                self.node.publishCumulativeReturns(cumulative, stamp)
+
+            self.node.publishLocalMap(local_map, xy_theta, stamp)
+            if self.save_local_maps:
+                self.node.writeLocalMap(local_map, xy_theta, stamp)
+            if self.save_cumulative_image:
+                self.node.writeCumulativeImage(cumulative, stamp)
+
+
     # Move localMap to the new position and rotation (used for updating the local map)
     def moveLocalMap(self, pos, rot):
+        self.local_map = self.warpLocalMap(self.local_map, pos, rot)
+
+    # Local map image `img` expressed in the frame at pose (pos, rot) of its current frame
+    def warpLocalMap(self, img, pos, rot):
         with torch.no_grad():
             # Set to zero the first and last row and column of the localMap
-            self.local_map[0, :] = 0
-            self.local_map[-1, :] = 0
-            self.local_map[:, 0] = 0
-            self.local_map[:, -1] = 0
+            img = img.clone()
+            img[0, :] = 0
+            img[-1, :] = 0
+            img[:, 0] = 0
+            img[:, -1] = 0
 
             # The new localMap pixel (x, y) is at R(rot) (x, y) + pos in the former localMap. With the
             # pixel (row, col) at x = -(row - c)*res, y = (col - c)*res, and the normalised coordinates
@@ -1372,9 +1366,9 @@ class Dro():
             scale = self.local_map_grid_scale
             theta = torch.stack((torch.stack((c_rot, -s_rot, pos[1].float() * scale)),
                                  torch.stack((s_rot, c_rot, -pos[0].float() * scale)))).unsqueeze(0)
-            grid = torch.nn.functional.affine_grid(theta, (1, 1, self.local_map.shape[0], self.local_map.shape[1]), align_corners=True)
-            self.local_map = torch.nn.functional.grid_sample(self.local_map.unsqueeze(0).unsqueeze(0), grid, mode='bilinear',
-                                                             padding_mode='zeros', align_corners=True).squeeze().float()
+            grid = torch.nn.functional.affine_grid(theta, (1, 1, img.shape[0], img.shape[1]), align_corners=True)
+            return torch.nn.functional.grid_sample(img.unsqueeze(0).unsqueeze(0), grid, mode='bilinear',
+                                                   padding_mode='zeros', align_corners=True).squeeze().float()
 
 
 
