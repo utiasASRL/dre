@@ -146,6 +146,10 @@ class DroNode(Node):
             dro_opts['log']['save_cumulative_image'] = True
             self.get_logger().info("Saving Dr-BA inputs (local maps, odometry_2d, cumulated returns)")
 
+        # Plain copy of the options actually used, saved with each sequence
+        self.dro_opts_record = {section: {key: value.tolist() if isinstance(value, np.ndarray) else value
+                                          for key, value in values.items()}
+                                for section, values in dro_opts.items()}
         self.dro = Dro(dro_opts, self)
         self.dro_opts = dro_opts
         self.save_diagnostics = dro_opts['log']['save_diagnostics']
@@ -159,6 +163,8 @@ class DroNode(Node):
         self.seq_output_folder = os.path.join(self.output_path, seq_ID)
         self.get_logger().info(f"Creating output folder: {self.seq_output_folder}")
         os.makedirs(self.seq_output_folder, exist_ok=True)
+        with open(os.path.join(self.seq_output_folder, "dro_config.yaml"), 'w') as file:
+            yaml.safe_dump(self.dro_opts_record, file, sort_keys=False)
 
         # Create the odometry output file
         self.odometry_output_path = os.path.join(self.seq_output_folder, "odometry_result")

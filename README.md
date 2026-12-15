@@ -322,6 +322,7 @@ All YAML config files live under `config/`.
 Atop ROS2 topics shown in RViz, the pipeline outputs the following. With `mode_launch.py`, output lives under the `dre` package's source directory (not the install space, so it survives a clean rebuild) at `output/poses/<sequence_id>/` (DRO/pogo) and `output/maps/<sequence_id>/` (mapping) — each node nests its own `<sequence_id>` subdirectory, learned from the first `RadarInfo` message:
 All results are timestamped (µs) with the timestamp of their radar scan, as given by the dataset (the file name of Boreas and CANOE scans).
 - `odometry_result/<sequence_id>.txt`: DRO odometry trajectory using the Boreas format.
+- `dro_config.yaml`: the DRO options the run used; `dr_ba` reads the local map resolution from it.
 - `diagnostics/nb_residuals.csv` (only with `log.save_diagnostics: true` in `config_dro.yaml`): per-scan number of Doppler/direct residuals and of Doppler sectors rejected as outliers.
 - `pose_graph_traj.txt`: Pose-graph optimized trajectory in `timestamp(us) x y theta` format.
 - `loop_closures.csv`: Accepted loop closures, as the pose (`x y theta`) of scan `t_j` in the frame of scan `t_i`.
