@@ -52,7 +52,7 @@ Not started by `mode_launch.py` — run manually alongside a pipeline, or replac
 
 | Node | Language | Role |
 |------|----------|------|
-| `dataset_player` | Python | Replays a recorded sequence (Boreas, CANOE, or any dataset with an adapter) as the three input topics (`/boreas/radar_image`, `/boreas/radar_info`, `/boreas/imu`) |
+| `dataset_player` | Python | Replays a recorded sequence (Boreas, CANOE, or any dataset with an adapter) as the three input topics (`/dre/radar/image`, `/dre/radar/info`, `/dre/imu`) |
 
 ### Dr-PoGO pipeline (odometry, loop closure, pose graph)
 
@@ -187,9 +187,9 @@ If you want to disable compilation, simply remove one of the above parameters fr
 
 | Topic | Type | Notes |
 |-------|------|-------|
-| `/boreas/radar_image` | `sensor_msgs/Image` | Radar chirp data as an image |
-| `/boreas/radar_info` | `dre/RadarInfo` | Per-scan metadata (azimuths, timestamps, resolution); time-synchronized against `/boreas/radar_image` |
-| `/boreas/imu` | `sensor_msgs/Imu` | Buffered and matched to each radar scan's time span (waits up to 0.2s for IMU coverage before giving up on a scan) |
+| `/dre/radar/image` | `sensor_msgs/Image` | Radar chirp data as an image |
+| `/dre/radar/info` | `dre/RadarInfo` | Per-scan metadata (azimuths, timestamps, resolution); time-synchronized against `/dre/radar/image` |
+| `/dre/imu` | `sensor_msgs/Imu` | Buffered and matched to each radar scan's time span (waits up to 0.2s for IMU coverage before giving up on a scan) |
 
 **Option A — replay a recorded sequence:**
 ```bash

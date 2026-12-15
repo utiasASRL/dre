@@ -81,9 +81,9 @@ class DatasetPlayerNode(Node):
         while(self.imu_timestamps[next_imu_idx] < data_time_origin):
             next_imu_idx += 1
 
-        imu_pub = self.create_publisher(Imu, 'boreas/imu', 10)
-        radar_image_pub = self.create_publisher(Image, 'boreas/radar_image', 10)
-        radar_info_pub = self.create_publisher(RadarInfo, 'boreas/radar_info', 10)
+        imu_pub = self.create_publisher(Imu, '/dre/imu', 10)
+        radar_image_pub = self.create_publisher(Image, '/dre/radar/image', 10)
+        radar_info_pub = self.create_publisher(RadarInfo, '/dre/radar/info', 10)
         bridge = CvBridge()
 
         if self.no_wait:

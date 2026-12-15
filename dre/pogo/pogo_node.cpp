@@ -118,7 +118,7 @@ class PogoNode : public rclcpp::Node {
             if (rclcpp::wait_for_message(
                     radar_info_msg,
                     node_ptr,
-                    "/boreas/radar_info"))
+                    "/dre/radar/info"))
             {
                 std::string sequence_id = radar_info_msg.sequence_id;
                 output_loops_path_ = output_traj_path_ + sequence_id + "/loop_closures.csv";

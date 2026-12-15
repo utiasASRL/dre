@@ -33,13 +33,13 @@ class DroNode(Node):
         # Subscribe to the imu topic
         self.imu_subscription = self.create_subscription(
             Imu,
-            '/boreas/imu',
+            '/dre/imu',
             self.imuCallback,
             1000)
 
         # Subscribe synchronously to the image topic and radar info topic
-        self.image_subscription = Subscriber(self, Image, '/boreas/radar_image')
-        self.radar_info_subscription = Subscriber(self, RadarInfo, '/boreas/radar_info')
+        self.image_subscription = Subscriber(self, Image, '/dre/radar/image')
+        self.radar_info_subscription = Subscriber(self, RadarInfo, '/dre/radar/info')
         self.ts = TimeSynchronizer([self.image_subscription, self.radar_info_subscription], 20)
         self.ts.registerCallback(self.radarCallback)
 

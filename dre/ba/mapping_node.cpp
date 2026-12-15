@@ -89,7 +89,7 @@ public:
         // Same topic dro_node reads sequence_id from; only used to name the
         // output subfolder (see radarInfoCallback), unsubscribed once that's done.
         radar_info_sub_ = create_subscription<dre::msg::RadarInfo>(
-            "/boreas/radar_info", 10,
+            "/dre/radar/info", 10,
             std::bind(&MappingNode::radarInfoCallback, this, std::placeholders::_1),
             sub_opts);
 
