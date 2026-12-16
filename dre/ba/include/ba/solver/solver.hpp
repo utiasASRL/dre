@@ -22,8 +22,7 @@ public:
           result_(problem.result()),
           scan_manager_(problem.scan_manager()),
           voxel_map_(problem.voxel_map()),
-          pose_priors_(problem.pose_priors()),
-          save_results_(problem_.opts().save_result)
+          pose_priors_(problem.pose_priors())
         {
             opts_ = problem.opts().ba_opts.optimization_opts;
             cost_ = std::numeric_limits<double>::max();
@@ -49,7 +48,6 @@ protected:
     ScanManager& scan_manager_;
     VoxelMap& voxel_map_;
     const Problem::PriorMap& pose_priors_;
-    bool save_results_;
     OptimizationOptions opts_;
 
     // Variables to be passed around

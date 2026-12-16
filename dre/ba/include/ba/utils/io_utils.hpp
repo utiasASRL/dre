@@ -19,6 +19,9 @@ namespace ba {
     // DRO trajectory at the local map timestamps of a sequence output folder (odometry_2d/<seq>.txt)
     std::filesystem::path dro_traj_file(const std::filesystem::path &seq_path);
 
+    // Resolution (m/px) of the local maps, from the dro_config.yaml DRO saved in a sequence output folder
+    double load_local_map_res(const std::filesystem::path &seq_path);
+
     // Get interpolated pose at query time using linear interpolation for translation and SLERP for rotation
     lgmath::se3::Transformation get_interpolated_pose(
         const std::vector<lgmath::se3::Transformation> &all_poses,
@@ -29,6 +32,4 @@ namespace ba {
     void save_img_bin(const std::filesystem::path &filepath, const cv::Mat &img);
     cv::Mat load_img_bin(const std::filesystem::path &filepath);
 
-    // Utility to save Eigen matrix in binary format
-    void saveBinary(const Eigen::MatrixXd& M, const std::string& path);
 }

@@ -23,12 +23,14 @@ public:
         int64_t timestamp,
         int scan_id,
         double local_map_res,
+        double max_range,
         const OptimizationOptions& opts,
         const lgmath::se3::Transformation& pose,
         const fs::path& img_path,
         std::optional<fs::path> cumul_img_path = std::nullopt)
         : Scan(timestamp, scan_id, opts.meas_std, pose),
         res_(local_map_res),
+        max_range_(max_range),
         range_factor_(opts.range_factor),
         cumul_thresh_(opts.cumul_thresh),
         zero_thresh_(opts.zero_thresh),
@@ -72,11 +74,13 @@ public:
         int64_t timestamp,
         int scan_id,
         double local_map_res,
+        double max_range,
         const OptimizationOptions& opts,
         const lgmath::se3::Transformation& pose,
         const Eigen::MatrixXf& local_map)
         : Scan(timestamp, scan_id, opts.meas_std, pose),
         res_(local_map_res),
+        max_range_(max_range),
         range_factor_(opts.range_factor),
         cumul_thresh_(opts.cumul_thresh),
         zero_thresh_(opts.zero_thresh),
@@ -109,24 +113,37 @@ public:
     // Load/unload heavy data
     void load_data() override;
     void unload_data() override {
-        local_map_.resize(0,0);
-        if (cumul_img_path_.has_value()) {
-            cumul_img_.resize(0,0);
+        local_map_u8_.resize(0, 0);
+        cumul_u8_.resize(0, 0);
+        if (img_path_.empty()) {
+            return;  // in-memory map, nothing to reload
         }
+        local_map_.resize(0, 0);
+        cumul_img_.resize(0, 0);
     }
     bool data_loaded() const override {
-        return (local_map_.size() != 0);
+        return local_map_.size() != 0 || local_map_u8_.size() != 0;
     }
 
 private:
     double res_;
+    double max_range_;  // m, measurements beyond this are ignored
     double range_factor_;
     double cumul_thresh_;
     double zero_thresh_;
     int img_width_;
     int img_height_;
+    using ImageU8 = Eigen::Matrix<uint8_t, Eigen::Dynamic, Eigen::Dynamic>;
+
+    // Images read from file stay 8-bit; in-memory maps are float
     Eigen::MatrixXf local_map_;
     Eigen::MatrixXf cumul_img_;
+    ImageU8 local_map_u8_;
+    ImageU8 cumul_u8_;
+
+    float local_map_at(int row, int col) const;
+    float cumul_at(int row, int col) const;
+    bool has_cumul() const { return cumul_img_.size() != 0 || cumul_u8_.size() != 0; }
     fs::path img_path_;
     std::optional<fs::path> cumul_img_path_;
 };

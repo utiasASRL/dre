@@ -1,3 +1,4 @@
+#include <limits>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/qos.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -160,7 +161,8 @@ private:
         // Scan resolution comes from the live message (set by dro_node from its own
         // config), not a separately-configured value here: this is what the DRO
         // local map actually was published at, so it can never drift out of sync.
-        ba::LocalMapScan scan(0, 0, info_msg->resolution, opts, init_pose.toSE3(), local_map);
+        ba::LocalMapScan scan(0, 0, info_msg->resolution, std::numeric_limits<double>::infinity(),
+                              opts, init_pose.toSE3(), local_map);
 
         // Optimization loop
         double cost = 0.0;

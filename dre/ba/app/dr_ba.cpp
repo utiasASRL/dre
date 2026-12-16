@@ -3,7 +3,7 @@
 //
 // Usage: dr_ba [config.yaml] [sequence_id]
 //   config.yaml  defaults to the installed config/ba/ba_config.yaml
-//   sequence_id  overrides ba.seq_id from the config
+//   sequence_id  overrides seq_id from the config
 //
 // Results go to <output_path>/<sequence_id>/: voxel_map.bin, ba_traj.txt,
 // cost_history.csv and a copy of the config.
@@ -11,6 +11,7 @@
 #include <ba/problem/ba_problem.hpp>
 #include <ba/solver/ba_solver.hpp>
 #include <ba/utils/ba_config.hpp>
+#include <ba/utils/io_utils.hpp>
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <Eigen/Core>
@@ -43,25 +44,21 @@ int main(int argc, char** argv) {
             opts.ba_opts.seq_id = argv[2];
         }
         if (opts.ba_opts.seq_id.empty()) {
-            throw std::runtime_error("No sequence given: set ba.seq_id in the config or pass it as the second argument");
+            throw std::runtime_error("No sequence given: set seq_id in the config or pass it as the second argument");
         }
+        opts.ba_opts.frame_processing_opts.local_map_res =
+            ba::load_local_map_res(opts.meas_path / opts.ba_opts.seq_id);
+        std::cout << "Local map resolution: " << opts.ba_opts.frame_processing_opts.local_map_res << " m/px" << std::endl;
 
         omp_set_num_threads(opts.num_threads);
         Eigen::setNbThreads(1);
 
         auto start_time = std::chrono::high_resolution_clock::now();
 
-        if (opts.save_result) {
-            if (opts.output_path.empty()) {
-                throw std::runtime_error("save_result is true but output.output_path is not set");
-            }
-            opts.output_path /= opts.ba_opts.seq_id;
-            fs::create_directories(opts.output_path);
-            fs::copy_file(config_path, opts.output_path / "ba_config.yaml", fs::copy_options::overwrite_existing);
-            std::cout << "Outputting results to: " << opts.output_path << std::endl;
-        } else {
-            opts.output_path.clear();
-        }
+        opts.output_path /= opts.ba_opts.seq_id;
+        fs::create_directories(opts.output_path);
+        fs::copy_file(config_path, opts.output_path / "ba_config.yaml", fs::copy_options::overwrite_existing);
+        std::cout << "Outputting results to: " << opts.output_path << std::endl;
 
         ba::BAProblem problem(opts);
         ba::DrBASolver solver(problem);
@@ -73,9 +70,7 @@ int main(int argc, char** argv) {
 
         problem.finalize();
 
-        if (opts.save_result) {
-            std::cout << "Results saved to: " << opts.output_path << std::endl;
-        }
+        std::cout << "Results saved to: " << opts.output_path << std::endl;
     } catch (const std::exception& e) {
         std::cerr << "dr_ba: " << e.what() << std::endl;
         return 1;

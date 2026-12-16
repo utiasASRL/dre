@@ -2,6 +2,8 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
+#include <yaml-cpp/yaml.h>
 
 namespace ba {
 
@@ -36,6 +38,18 @@ std::filesystem::path pogo_traj_file(const std::filesystem::path &seq_path) {
 
 std::filesystem::path dro_traj_file(const std::filesystem::path &seq_path) {
     return seq_path / "odometry_2d" / (seq_path.filename().string() + ".txt");
+}
+
+double load_local_map_res(const std::filesystem::path &seq_path) {
+    const std::filesystem::path file = seq_path / "dro_config.yaml";
+    if (!std::filesystem::exists(file)) {
+        throw std::runtime_error("Missing " + file.string() + ": rerun DRO to save it with the local maps");
+    }
+    const YAML::Node config = YAML::LoadFile(file.string());
+    if (!config["direct"] || !config["direct"]["local_map_res"]) {
+        throw std::runtime_error("No direct.local_map_res in " + file.string());
+    }
+    return config["direct"]["local_map_res"].as<double>();
 }
 
 lgmath::se3::Transformation get_interpolated_pose(
@@ -131,15 +145,6 @@ cv::Mat load_img_bin(const std::filesystem::path &filepath) {
     }
     
     return img;
-}
-
-void saveBinary(const Eigen::MatrixXd& M, const std::string& path)
-{
-    std::ofstream out(path, std::ios::binary);
-    int rows = M.rows(), cols = M.cols();
-    out.write((char*)&rows, sizeof(int));
-    out.write((char*)&cols, sizeof(int));
-    out.write((char*)M.data(), rows * cols * sizeof(double));
 }
 
 } // namespace ba

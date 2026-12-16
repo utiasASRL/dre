@@ -136,34 +136,15 @@ std::vector<VoxelMap::Index> VoxelMap::get_voxels_in_range(const lgmath::se2::Tr
     return indices;
 }
 
-std::vector<VoxelMap::Index> VoxelMap::get_sorted_keys_downsampled(double downsample_factor) const {
-    if (voxels_.empty()) return {};
-    if (downsample_factor > 1.0 || downsample_factor <= 0.0) {
-        throw std::invalid_argument("Downsample factor must be in (0, 1]");
-    }
-
+std::vector<VoxelMap::Index> VoxelMap::get_sorted_keys() const {
     std::vector<Index> keys;
     keys.reserve(voxels_.size());
-
-    // Collect and sort all keys
     for (const auto& kv : voxels_) keys.push_back(kv.first);
     std::sort(keys.begin(), keys.end());
-
-    // No downsample
-    if (downsample_factor >= 1.0) return keys;
-
-    std::vector<Index> downsampled_keys;
-    downsampled_keys.reserve(static_cast<std::size_t>(std::ceil(keys.size() * downsample_factor)));
-
-    const std::size_t step = static_cast<std::size_t>(
-        std::max<double>(1.0, std::round(1.0 / downsample_factor)));
-    for (std::size_t i = 0; i < keys.size(); i += step) {
-        downsampled_keys.push_back(keys[i]);
-    }
-    return downsampled_keys;
+    return keys;
 }
 
-void VoxelMap::visualize(double downsample_factor) const {
+void VoxelMap::visualize() const {
     if (voxels_.empty()) return;
 
     // Find bounds of the indices

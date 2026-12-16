@@ -286,11 +286,11 @@ Then run the bundle adjustment, with `config/ba/ba_config.yaml` (its `seq_id` or
 ```bash
 ros2 run dre dr_ba [config.yaml] [sequence_id]
 ```
-It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (both relative to the config file, set by `data.meas_path` and `output.output_path`). `init_poses` chooses the starting trajectory: `pogo`, `dro`, or `file` for any `timestamp(us) x y theta` file given in `init_poses_file`. Dr-BA uses no ground truth; evaluate its trajectory like the others:
+It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (both relative to the config file, set by `meas_path` and `output_path`). `init_poses` chooses the starting trajectory: `pogo`, `dro`, or `file` for any `timestamp(us) x y theta` file given in `init_poses_file`. Dr-BA uses no ground truth; evaluate its trajectory like the others:
 ```bash
 python3 evaluate.py output/ba --data /path/to/boreas_data
 ```
-`dr_ba` loads every keyframe overlapping a tile at once and stops if that is more than `max_loaded_scans` (it prints "Max scans in a tile"): lower `tile_size` (same result, split finer) or raise `max_loaded_scans`. A full Boreas sequence (about 1250 keyframes) needed 217 scans per tile with 100 m tiles and 168 with 75 m, about 16 GB, and about 10 min per iteration on 16 threads.
+Each keyframe measures voxels within `max_dist` of it. `max_loaded_scans` caps how many keyframes are held in memory. `dr_ba` splits the map into square tiles, processed one at a time, and picks the largest tile size (at most 100 m) whose keyframes fit under the cap; it stops if even small tiles don't fit. The tiling does not change the result, and a larger cap only means fewer reloads. Keep the cap below the number of keyframes: when all fit, `dr_ba` uses a single tile, which is much slower. A full Boreas sequence (about 1250 keyframes) with a cap of 500 used 100 m tiles, about 12 GB, and took about 18 min on 16 threads.
 
 The resulting `voxel_map.bin` can be used for localization (step 4).
 
@@ -330,7 +330,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
 
-`dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. With `visualize: true` it also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
+`dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. It also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
 
 A `voxel_map.bin` holds, little endian: the sequence ID (`uint32` length then UTF-8 bytes), the resolution (`double`), the number of poses and of voxels (`uint32` each), each pose the map was built from (`int64` timestamp in µs, `double` x, y, yaw), then each voxel (`int32` x and y indices, `double` intensity). `dre/ba/voxel_map_io.py` reads it in Python. Maps and trajectories are in the radar frame (z down on Boreas and CANOE), so the viewers and `evaluate.py`'s plots always flip y and yaw to show them from above (axis labelled `-y`).
 

@@ -587,6 +587,7 @@ private:
                 p.timestamp_us,
                 p.scan_id,
                 p.resolution,
+                max_dist_,
                 opt_opts_,
                 p.scan_pose,
                 img_path,

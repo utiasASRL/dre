@@ -19,13 +19,8 @@ void Problem::preload_images() {
     fs::path temp_dir = opts_.meas_path / seq_id_ / "blurred";
     fs::create_directories(temp_dir);
 
-    // TODO: Add support for more than just local_maps
-    if (proc_opts.input_type != "scans" && proc_opts.input_type != "local_maps") {
-        throw std::invalid_argument("Input type " + proc_opts.input_type + " not supported yet.");
-    }
-
     // Load in images
-    fs::path all_img_dir = opts_.meas_path / seq_id_ / proc_opts.input_type;
+    fs::path all_img_dir = opts_.meas_path / seq_id_ / "local_maps";
     // Sort files in directory
     std::vector<fs::path> files;
     for (const auto& entry : fs::directory_iterator(all_img_dir)) {
@@ -72,7 +67,7 @@ void Problem::preload_images() {
     std::string s_max_blur_sigma = oss.str(); // "15.00"
     std::replace(s_max_blur_sigma.begin(), s_max_blur_sigma.end(), '.', '_'); // "15_00"
 
-    fs::path temp_img_dir = temp_dir / proc_opts.input_type;
+    fs::path temp_img_dir = temp_dir / "local_maps";
     fs::path temp_folder;
     if (!proc_opts.adaptive_blur) {
         temp_folder = std::to_string(static_cast<int>(std::round(proc_opts.gauss_blur_sigma)));

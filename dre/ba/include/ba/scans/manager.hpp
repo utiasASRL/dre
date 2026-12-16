@@ -6,6 +6,8 @@
 #include <ba/scans/scan.hpp>
 #include <ba/scans/local_map_scan.hpp>
 #include <ankerl/unordered_dense.h>
+#include <chrono>
+#include <exception>
 #include <iostream>
 #include <queue>
 
@@ -21,6 +23,8 @@ public:
             max_loaded_scans_ = std::numeric_limits<size_t>::max();
         }
     }
+
+    std::size_t max_loaded_scans() const { return max_loaded_scans_; }
 
     void set_max_loaded_scans(int max_loaded_scans) {
         if (max_loaded_scans >= 1) {
@@ -87,7 +91,8 @@ public:
                                         " scans with max_loaded_scans set to " + std::to_string(max_loaded_scans_));
         }
 
-        // Load scans, unloading old scans if necessary
+        // Make room for the missing scans, then read them in parallel
+        std::vector<std::shared_ptr<Scan>> to_load;
         for (int scan_id : load_scan_ids) {
             auto scan = scans_.at(scan_id);
             if (scan->data_loaded()) {
@@ -110,10 +115,29 @@ public:
                     }
                 }
             }
-            scan->load_data();
+            to_load.push_back(scan);
             loaded_scan_queue_.push(scan_id);
         }
+
+        const auto start = std::chrono::steady_clock::now();
+        std::exception_ptr error;
+        #pragma omp parallel for schedule(dynamic)
+        for (std::size_t i = 0; i < to_load.size(); ++i) {
+            try {
+                to_load[i]->load_data();
+            } catch (...) {
+                #pragma omp critical
+                if (!error) error = std::current_exception();
+            }
+        }
+        if (error) std::rethrow_exception(error);
+        load_seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        num_loads_ += to_load.size();
     }
+
+    // Time spent reading scans, and how many were read
+    double load_seconds() const { return load_seconds_; }
+    std::size_t num_loads() const { return num_loads_; }
 
     void unload_all_data() {
         while (!loaded_scan_queue_.empty()) {
@@ -158,6 +182,8 @@ private:
     std::queue<int> loaded_scan_queue_;
     size_t max_loaded_scans_ = 0; // 0 means no limit
     int64_t ref_timestamp_ = 0; // The timestamp of the first scan in the sequence, even if its not added
+    double load_seconds_ = 0.0;
+    std::size_t num_loads_ = 0;
 };
 
 

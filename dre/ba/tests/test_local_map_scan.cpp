@@ -25,7 +25,7 @@ TEST(LocalMapScanTests, ValidateCoordToPixel) {
     ba::OptimizationOptions opts = create_test_options();
 
     // Create LocalMapScan instance
-    ba::LocalMapScan scan(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
 
     // Test point at in world coordinates
     // This point should be top left corner of the image
@@ -41,7 +41,7 @@ TEST(LocalMapScanTests, ValidateCoordToPixel) {
     local_map = Eigen::MatrixXf(4, 4);
 
     // The same world coordinates should now map to pixel (0.5, 0.5)
-    ba::LocalMapScan scan2(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan2(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
     px = scan2.coord_to_pixel(x_world, y_world);
     EXPECT_EQ(px.first, 0.5);
     EXPECT_EQ(px.second, 0.5);
@@ -58,7 +58,7 @@ TEST(LocalMapScanTests, ValidateRootPixelCoords) {
     ba::OptimizationOptions opts = create_test_options();
 
     // Create LocalMapScan instance
-    ba::LocalMapScan scan(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
 
     // First try the top left corner, this should correspond to pixel (0,0)
     // so the root pixel coords should also be (0,0)
@@ -98,7 +98,7 @@ TEST(LocalMapScanTests, ValidateCoverageCheck) {
     ba::OptimizationOptions opts = create_test_options();
 
     // Create LocalMapScan instance
-    ba::LocalMapScan scan(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
 
     // Test point well within bounds
     double x_in = 0.0;
@@ -128,6 +128,18 @@ TEST(LocalMapScanTests, ValidateCoverageCheck) {
     EXPECT_FALSE(scan.check_coverage_at_point(x_out, y_out));
 }
 
+TEST(LocalMapScanTests, ValidateMaxRange) {
+    Eigen::MatrixXf local_map(11, 11);
+    local_map.setRandom();
+    lgmath::se3::Transformation pose;
+    ba::OptimizationOptions opts = create_test_options();
+    ba::LocalMapScan scan(1, 1, 1.0, 3.0, opts, pose, local_map);
+
+    // Inside the image, but beyond max_range in the corner
+    EXPECT_TRUE(scan.check_coverage_at_point(2.9, 0.0));
+    EXPECT_FALSE(scan.check_coverage_at_point(2.5, 2.5));
+}
+
 TEST(LocalMapScanTests, ValidateInterpolation) {
     // Define scan parameters
     int64_t timestamp = 1;
@@ -140,7 +152,7 @@ TEST(LocalMapScanTests, ValidateInterpolation) {
     local_map << 1.0, 1.0, 1.0,
                  1.0, 1.0, 1.0,
                  1.0, 1.0, 1.0;
-    ba::LocalMapScan scan(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
     // Test interpolation within the local map, it should produce 1.0 everywhere
     double x_query = 0.5;
     double y_query = 0.5;
@@ -159,7 +171,7 @@ TEST(LocalMapScanTests, ValidateInterpolation) {
     local_map << 0.0, 1.0, 0.0,
                 1.0, 0.0, 1.0,
                 0.0, 1.0, 0.0;
-    ba::LocalMapScan scan2(timestamp, scan_id, 1.0, opts, pose, local_map);
+    ba::LocalMapScan scan2(timestamp, scan_id, 1.0, 1e9, opts, pose, local_map);
 
     // Test point at center (0,0), should be exactly 0.0
     x_query = 0.0;

@@ -1,6 +1,5 @@
 #include <ba/problem/ba_problem.hpp>
 #include <ba/utils/io_utils.hpp>
-#include <random>
 #include <opencv2/opencv.hpp>
 #include <ba/scans/local_map_scan.hpp>
 
@@ -50,7 +49,7 @@ void BAProblem::get_scan_indeces() {
 
     // Loop through all images
     // TODO: This is already done in preload_images, refactor to avoid duplicate work
-    fs::path all_img_dir = opts_.meas_path / seq_id_ / opts_.ba_opts.frame_processing_opts.input_type;
+    fs::path all_img_dir = opts_.meas_path / seq_id_ / "local_maps";
     // Sort files in directory
     std::vector<fs::path> files;
     for (const auto& entry : fs::directory_iterator(all_img_dir)) {
@@ -169,12 +168,6 @@ void BAProblem::get_scan_indeces() {
 void BAProblem::init_scans() {
     std::cout << "Loading scans..." << std::endl;
 
-    // Initialize uniform distribution for noise
-    std::uniform_real_distribution<double> translation_dist(-opts_.ba_opts.init_translation_std, opts_.ba_opts.init_translation_std);
-    double rotation_std_rad = opts_.ba_opts.init_rotation_std * M_PI / 180.0;
-    std::uniform_real_distribution<double> rotation_dist(-rotation_std_rad, rotation_std_rad);
-    std::mt19937 rng(opts_.seed >= 0 ? opts_.seed : std::random_device{}());
-
     for (size_t i=0; i < scan_indices_.size(); i++) {
         int idx = scan_indices_[i];
 
@@ -192,24 +185,16 @@ void BAProblem::init_scans() {
             cumul_img_path = cumul_paths_[i];
         }
 
-        // Add noise to initial pose estimate if specified
-        if (i != 0 && (opts_.ba_opts.init_translation_std > 0.0 || opts_.ba_opts.init_rotation_std > 0.0)) {
-            // Add noise sampled from a uniform distribution
-            Eigen::Vector3d noise;
-            noise << translation_dist(rng), translation_dist(rng), rotation_dist(rng);
-            lgmath::se3::Transformation T_noise = lgmath::se2::Transformation(noise).toSE3();
-            T_est_rel = T_est_rel * T_noise;
-        }
-
         auto scan = std::make_shared<ba::LocalMapScan>(timestamps_[i],
                                                         idx,
                                                         opts_.ba_opts.frame_processing_opts.local_map_res,
+                                                        opts_.ba_opts.frame_processing_opts.max_dist,
                                                         opts_.ba_opts.optimization_opts,
                                                         T_est_rel,
                                                         img_path,
                                                         cumul_img_path);
-        if (opts_.ba_opts.fix_first_scan && i == 0) {
-            scan->set_fixed(true); // Fix the first scan's pose
+        if (i == 0) {
+            scan->set_fixed(true);  // the map frame
         }
         scan_manager_.add_scan(scan);
     }
@@ -238,13 +223,8 @@ void BAProblem::init_map() {
 }
 
 void BAProblem::finalize() {
-    // Save results
-    if (opts_.save_result)
-        result_.save_full_result();
-
-    // Visualize results
-    if (opts_.save_result && opts_.visualize_result)
-        result_.visualize();
+    result_.save_full_result();
+    result_.visualize();
 }
 
 }   // namespace ba

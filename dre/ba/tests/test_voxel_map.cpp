@@ -98,27 +98,13 @@ TEST(VoxelMapTests, ValidateVoxelSorting) {
     voxel_map.add_single_voxel(0, 0, 1.0);
     voxel_map.add_single_voxel(1, 1, 1.0);
 
-    auto sorted_keys = voxel_map.get_sorted_keys_downsampled(1.0);
+    auto sorted_keys = voxel_map.get_sorted_keys();
     ASSERT_EQ(sorted_keys.size(), 3);
     EXPECT_EQ(sorted_keys[0], (ba::VoxelMap::Index{0, 0}));
     EXPECT_EQ(sorted_keys[1], (ba::VoxelMap::Index{1, 1}));
     EXPECT_EQ(sorted_keys[2], (ba::VoxelMap::Index{2, 2}));
 }
 
-TEST(VoxelMapTests, ValidateVoxelSortingWithDownsampling) {
-    ba::VoxelMap voxel_map(1.0);
-    voxel_map.add_single_voxel(2, 2, 1.0);
-    voxel_map.add_single_voxel(0, 0, 1.0);
-    voxel_map.add_single_voxel(1, 1, 1.0);
-    voxel_map.add_single_voxel(3, 3, 1.0);
-
-    auto downsampled_keys = voxel_map.get_sorted_keys_downsampled(1.0);
-    ASSERT_EQ(downsampled_keys.size(), 4);
-    downsampled_keys = voxel_map.get_sorted_keys_downsampled(0.5);
-    ASSERT_EQ(downsampled_keys.size(), 2);
-    downsampled_keys = voxel_map.get_sorted_keys_downsampled(0.25);
-    ASSERT_EQ(downsampled_keys.size(), 1);
-}
 TEST(VoxelMapTests, ValidateSaveLoadRoundTrip) {
     ba::VoxelMap voxel_map(0.5);
     voxel_map.set_sequence_id("boreas-2024-12-03-12-54");

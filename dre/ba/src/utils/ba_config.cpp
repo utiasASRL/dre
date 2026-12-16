@@ -34,14 +34,6 @@ OptimizationOptions load_optimization_options(const YAML::Node& config) {
         opts.cumul_thresh = config["cumul_thresh"].as<double>();
     if (config["zero_thresh"])
         opts.zero_thresh = config["zero_thresh"].as<double>();
-    if (config["num_coarse_iterations"])
-        opts.num_coarse_iterations = config["num_coarse_iterations"].as<int>();
-    if (config["coarse_downsample"])
-        opts.coarse_downsample = config["coarse_downsample"].as<double>();
-    if (config["refine_downsample"])
-        opts.refine_downsample = config["refine_downsample"].as<double>();
-    if (config["tile_size"])
-        opts.tile_size = config["tile_size"].as<double>();
     if (config["max_loaded_scans"])
         opts.max_loaded_scans = config["max_loaded_scans"].as<int>();
 
@@ -51,10 +43,6 @@ OptimizationOptions load_optimization_options(const YAML::Node& config) {
 FrameProcessingOptions load_frame_processing_options(const YAML::Node& config) {
     FrameProcessingOptions opts;
 
-    if (config["input_type"])
-        opts.input_type = config["input_type"].as<std::string>();
-    if (config["local_map_res"])
-        opts.local_map_res = config["local_map_res"].as<double>();
     if (config["max_dist"])
         opts.max_dist = config["max_dist"].as<double>();
     if (config["gauss_blur_sigma"])
@@ -78,16 +66,10 @@ BAOptions load_ba_options(const YAML::Node& config) {
         opts.voxel_res = config["voxel_res"].as<double>();
     if (config["seq_id"])
         opts.seq_id = config["seq_id"].as<std::string>();
-    if (config["save_H"])
-        opts.save_H = config["save_H"].as<bool>();
     if (config["init_poses"])
         opts.init_poses = config["init_poses"].as<std::string>();
     if (config["init_poses_file"])
         opts.init_poses_file = fs::path(config["init_poses_file"].as<std::string>());
-    if (config["init_translation_std"])
-        opts.init_translation_std = config["init_translation_std"].as<double>();
-    if (config["init_rotation_std"])
-        opts.init_rotation_std = config["init_rotation_std"].as<double>();
     if (config["frame_ranges"]) {
         opts.frame_ranges.clear();
         for (const auto& range_node : config["frame_ranges"]) {
@@ -106,8 +88,6 @@ BAOptions load_ba_options(const YAML::Node& config) {
             opts.max_kf_dist = config["keyframing"]["max_kf_dist"].as<double>();
         if (config["keyframing"]["max_kf_rot"])
             opts.max_kf_rot = config["keyframing"]["max_kf_rot"].as<double>();
-        if (config["keyframing"]["fix_first_scan"])
-            opts.fix_first_scan = config["keyframing"]["fix_first_scan"].as<bool>();
     }
     // Frame processing
     if (config["frame_processing"]) {
@@ -135,28 +115,17 @@ Options load_options(const YAML::Node& config, const fs::path& base_dir) {
 
     if (config["num_threads"])
         opts.num_threads = config["num_threads"].as<int>();
-    if (config["seed"])
-        opts.seed = config["seed"].as<int>();
 
-    if (config["data"] && config["data"]["meas_path"]) {
-        opts.meas_path = resolve(config["data"]["meas_path"].as<std::string>(), base_dir);
-    } else {
-        throw std::runtime_error("Config file missing required 'data.meas_path' field");
+    for (const char* key : {"meas_path", "output_path"}) {
+        if (!config[key]) {
+            throw std::runtime_error(std::string("Config file missing required '") + key + "' field");
+        }
     }
+    opts.meas_path = resolve(config["meas_path"].as<std::string>(), base_dir);
+    opts.output_path = resolve(config["output_path"].as<std::string>(), base_dir);
 
-    if (config["output"]) {
-        if (config["output"]["save_result"])
-            opts.save_result = config["output"]["save_result"].as<bool>();
-        if (config["output"]["output_path"])
-            opts.output_path = resolve(config["output"]["output_path"].as<std::string>(), base_dir);
-        if (config["output"]["visualize"])
-            opts.visualize_result = config["output"]["visualize"].as<bool>();
-    }
-
-    if (config["ba"]) {
-        opts.ba_opts = load_ba_options(config["ba"]);
-        opts.ba_opts.init_poses_file = resolve(opts.ba_opts.init_poses_file, base_dir);
-    }
+    opts.ba_opts = load_ba_options(config);
+    opts.ba_opts.init_poses_file = resolve(opts.ba_opts.init_poses_file, base_dir);
 
     return opts;
 }

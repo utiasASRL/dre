@@ -66,8 +66,7 @@ public:
 	// Get all voxel indices within max_dist of a given pose
 	std::vector<Index> get_voxels_in_range(const lgmath::se2::Transformation& pose, double max_dist) const;
 
-	// Return sorted voxel keys downsampled by factor in [0,1]; 1.0 means no downsample
-	std::vector<Index> get_sorted_keys_downsampled(double downsample_factor = 1.0) const;
+	std::vector<Index> get_sorted_keys() const;
 
 	// Direct access helpers
 	bool contains(Index idx) const;
@@ -78,7 +77,7 @@ public:
 	double res() const { return res_; }
 
 	// Visualize as pixel image (for debugging)
-	void visualize(double downsample_factor = 1.0) const;
+	void visualize() const;
 
 	// Binary file layout (little endian):
 	//   uint32 sequence_id length, sequence_id bytes (UTF-8)

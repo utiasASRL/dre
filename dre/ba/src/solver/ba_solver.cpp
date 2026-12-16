@@ -3,90 +3,108 @@
 #include <limits>
 #include <chrono>
 #include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
 #include <omp.h>
 #include <unsupported/Eigen/SparseExtra>
 #include <ba/utils/io_utils.hpp>
 
 namespace ba {
 
+namespace {
+
+using TileKey = std::pair<int, int>;
+
+TileKey tile_of(double x, double y, double tile_size) {
+    return {static_cast<int>(std::floor(x / tile_size)), static_cast<int>(std::floor(y / tile_size))};
+}
+
+// Whether a scan at (x, y) observing up to reach metres overlaps the tile
+bool scan_overlaps(double x, double y, double reach, const TileKey& key, double tile_size) {
+    const double min_x = key.first * tile_size;
+    const double min_y = key.second * tile_size;
+    return x + reach >= min_x && x - reach < min_x + tile_size &&
+           y + reach >= min_y && y - reach < min_y + tile_size;
+}
+
+}  // namespace
+
 void DrBASolver::tile_problem() {
     std::cout << "Tiling problem..." << std::endl;
     tiles_.clear();
 
-    // Get all voxel keys
-    auto all_voxel_keys = voxel_map_.get_sorted_keys_downsampled();
+    const auto all_voxel_keys = voxel_map_.get_sorted_keys();
+    const std::vector<int> scan_ids = scan_manager_.get_all_scan_ids();
+    const std::size_t max_loaded = scan_manager_.max_loaded_scans();
 
-    // Create tiles
-    double tile_size = opts_.tile_size;
-    if (tile_size <= 0.0) {
-        // No tiling
-        Tile single_tile;
-        single_tile.voxel_indices = all_voxel_keys;
-        // All scans in this tile
-        for (int scan_id : scan_manager_.get_all_scan_ids()) {
-            single_tile.scan_ids.push_back(scan_id);
-        }
-        tiles_.push_back(single_tile);
-    } else {
-        // Tiling
-        // Determine bounds of the voxel map
-        std::pair<double, double> x_bounds = voxel_map_.x_bounds();
-        std::pair<double, double> y_bounds = voxel_map_.y_bounds();
-        double min_x = x_bounds.first - tile_size; // add margin
-        double max_x = x_bounds.second + tile_size;
-        double min_y = y_bounds.first - tile_size;
-        double max_y = y_bounds.second + tile_size;
-
-        double max_dist = 1.2 * full_opts_.ba_opts.frame_processing_opts.max_dist; // consider scans within this distance
-        // Given that max_dist should be >10m and we expect an initial guess within a few meters,
-        // we should effectively never need to re-tile the problem after initial tiling
-        int num_tiles_x = static_cast<int>(std::ceil((max_x - min_x) / tile_size));
-        int num_tiles_y = static_cast<int>(std::ceil((max_y - min_y) / tile_size));
-        int max_num_scans_in_tile = 0;
-        int max_num_voxels_in_tile = 0;
-        for (int tx = 0; tx < num_tiles_x; ++tx) {
-            for (int ty = 0; ty < num_tiles_y; ++ty) {
-                double tile_min_x = min_x + tx * tile_size;
-                double tile_max_x = std::min(tile_min_x + tile_size, max_x);
-                double tile_min_y = min_y + ty * tile_size;
-                double tile_max_y = std::min(tile_min_y + tile_size, max_y);
-
-                Tile tile;
-                // Collect voxel indices in this tile
-                for (const auto& voxel_idx : all_voxel_keys) {
-                    auto coord = voxel_map_.voxel_to_coord(voxel_idx);
-                    if (coord.first >= tile_min_x && coord.first < tile_max_x &&
-                        coord.second >= tile_min_y && coord.second < tile_max_y) {
-                        tile.voxel_indices.push_back(voxel_idx);
-                    }
-                }
-
-                // Collect scans that overlap with this tile
-                for (int scan_id : scan_manager_.get_all_scan_ids()) {
-                    auto scan = scan_manager_.get_scan(scan_id);
-                    auto pose = scan->pose2d();
-                    auto scan_x = pose.r_ab_inb()(0);
-                    auto scan_y = pose.r_ab_inb()(1);
-                    if (scan_x + max_dist >= tile_min_x && scan_x - max_dist < tile_max_x &&
-                        scan_y + max_dist >= tile_min_y && scan_y - max_dist < tile_max_y) {
-                        tile.scan_ids.push_back(scan_id);
-                    }
-                }
-                if (!tile.voxel_indices.empty() && !tile.scan_ids.empty()) {
-                    tiles_.push_back(tile);
-                    max_num_scans_in_tile = std::max(max_num_scans_in_tile, static_cast<int>(tile.scan_ids.size()));
-                    max_num_voxels_in_tile = std::max(max_num_voxels_in_tile, static_cast<int>(tile.voxel_indices.size()));
-                }
-            }
-        }
-        std::cout << "Tiling complete: " << tiles_.size() << " tiles created." << std::endl;
-        std::cout << "Max scans in a tile: " << max_num_scans_in_tile << std::endl;
-        std::cout << "Max voxels in a tile: " << max_num_voxels_in_tile << std::endl;
+    if (scan_ids.size() <= max_loaded) {
+        tiles_.push_back({all_voxel_keys, scan_ids});
+        std::cout << "All " << scan_ids.size() << " scans fit in memory: one tile." << std::endl;
+        return;
     }
 
+    // Scans measure up to max_dist, plus a margin for pose updates
+    const double reach = full_opts_.ba_opts.frame_processing_opts.max_dist + 10.0;
+    std::vector<Eigen::Vector2d> scan_xy;
+    scan_xy.reserve(scan_ids.size());
+    for (int scan_id : scan_ids) {
+        scan_xy.push_back(scan_manager_.get_scan(scan_id)->pose2d().r_ab_inb());
+    }
+    std::vector<std::pair<double, double>> voxel_xy;
+    voxel_xy.reserve(all_voxel_keys.size());
+    for (const auto& key : all_voxel_keys) {
+        voxel_xy.push_back(voxel_map_.voxel_to_coord(key));
+    }
+
+    // Largest tile size whose fullest tile fits in memory, from the scan positions only
+    const double min_tile_size = 4.0 * voxel_map_.res();
+    double tile_size = 100.0;
+    std::size_t max_scans_in_tile = 0;
+    while (true) {
+        std::set<TileKey> occupied;
+        for (const auto& [x, y] : voxel_xy) {
+            occupied.insert(tile_of(x, y, tile_size));
+        }
+        max_scans_in_tile = 0;
+        for (const auto& key : occupied) {
+            std::size_t count = 0;
+            for (const auto& p : scan_xy) {
+                count += scan_overlaps(p.x(), p.y(), reach, key, tile_size);
+            }
+            max_scans_in_tile = std::max(max_scans_in_tile, count);
+        }
+        if (max_scans_in_tile <= max_loaded) break;
+        if (tile_size * 0.75 < min_tile_size) {
+            throw std::runtime_error("Even " + std::to_string(tile_size) + " m tiles need " +
+                                     std::to_string(max_scans_in_tile) + " scans in memory: raise max_loaded_scans (" +
+                                     std::to_string(max_loaded) + ") or lower max_dist");
+        }
+        tile_size *= 0.75;
+    }
+
+    // Voxel keys are sorted, so each tile's keys stay sorted
+    std::map<TileKey, Tile> tiles;
+    for (std::size_t i = 0; i < all_voxel_keys.size(); ++i) {
+        tiles[tile_of(voxel_xy[i].first, voxel_xy[i].second, tile_size)].voxel_indices.push_back(all_voxel_keys[i]);
+    }
+    std::size_t max_voxels_in_tile = 0;
+    for (auto& [key, tile] : tiles) {
+        for (std::size_t i = 0; i < scan_ids.size(); ++i) {
+            if (scan_overlaps(scan_xy[i].x(), scan_xy[i].y(), reach, key, tile_size)) {
+                tile.scan_ids.push_back(scan_ids[i]);
+            }
+        }
+        if (tile.scan_ids.empty()) continue;
+        max_voxels_in_tile = std::max(max_voxels_in_tile, tile.voxel_indices.size());
+        tiles_.push_back(std::move(tile));
+    }
+    std::cout << "Tiling complete: " << tiles_.size() << " tiles of " << tile_size << " m." << std::endl;
+    std::cout << "Max scans in a tile: " << max_scans_in_tile << " (max_loaded_scans " << max_loaded << ")" << std::endl;
+    std::cout << "Max voxels in a tile: " << max_voxels_in_tile << std::endl;
 }
 
-void DrBASolver::construct_problem(double downsample_factor) {
+void DrBASolver::construct_problem() {
     // Ensure problem is initialized
     if (!problem_.is_initialized()) {
         problem_.initialize();
@@ -113,9 +131,7 @@ void DrBASolver::construct_problem(double downsample_factor) {
     // Reset cost
     cost_ = 0.0;
 
-    // Downsample desired voxels
-    std::vector<ba::VoxelMap::Index> voxel_keys = voxel_map_.get_sorted_keys_downsampled(downsample_factor);
-    int voxels_size = static_cast<int>(voxel_keys.size());
+    int voxels_size = static_cast<int>(voxel_map_.size());
 
     // Initialize matrices
     lhs_.setZero(states_size, states_size);
@@ -221,14 +237,7 @@ void DrBASolver::construct_problem(double downsample_factor) {
         for (size_t i = 0; i < active_state_indices.size(); ++i)
             global_to_local[active_state_indices[i]] = i * 3;
 
-        // Pre-filter voxels in this tile with downsampled keys (both are sorted)
-        std::vector<decltype(tile.voxel_indices)::value_type> filtered_voxels;
-        filtered_voxels.reserve(std::min(tile.voxel_indices.size(), voxel_keys.size()));
-        std::set_intersection(
-            tile.voxel_indices.begin(), tile.voxel_indices.end(),
-            voxel_keys.begin(), voxel_keys.end(),
-            std::back_inserter(filtered_voxels)
-        );
+        const auto& filtered_voxels = tile.voxel_indices;
         const auto start_voxel_time = std::chrono::high_resolution_clock::now();
 
 #pragma omp parallel
@@ -336,13 +345,6 @@ void DrBASolver::construct_problem(double downsample_factor) {
     // Finalize timing
     auto end_time = std::chrono::high_resolution_clock::now();
     avg_per_voxel_time = avg_per_voxel_time / static_cast<double>(voxels_size);
-
-    if (full_opts_.ba_opts.save_H && save_results_) {
-        std::cout << "number non-zeros in lhs: " << (lhs_.array() != 0.0).count() << std::endl;
-
-        std::string H_save_path = full_opts_.output_path / "H.bin";
-        saveBinary(lhs_, H_save_path);
-    }
 }
 
 bool DrBASolver::solve() {
@@ -486,20 +488,18 @@ void DrBASolver::optimize() {
     std::cout << "Number of tiles: " << tiles_.size() << std::endl;
     std::cout << "Tiling time: " << std::chrono::duration<double>(end - start).count() << " s" << std::endl;
 
-    double downsample_factor = 1.0;
     int num_cost_rises = 0;
 
     for (int iter = 0; iter < opts_.max_iterations; iter++) {
         std::cout << "Iteration " << iter << " / " << opts_.max_iterations << std::endl;
-        downsample_factor = (iter < opts_.num_coarse_iterations) ? opts_.coarse_downsample : opts_.refine_downsample;
 
         // Construct problem
         start = std::chrono::high_resolution_clock::now();
-        construct_problem(downsample_factor);
+        construct_problem();
         end =  std::chrono::high_resolution_clock::now();
         avg_construct_time += std::chrono::duration<double>(end - start).count();
 
-        if (iter > 0 && iter > opts_.num_coarse_iterations && cost_ > prev_cost_) {
+        if (iter > 0 && cost_ > prev_cost_) {
             if (num_cost_rises >= opts_.max_cost_increases) {
                 result_.add_cost(cost_, false, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
                 std::cout << "Stopping optimization due to repeated cost increases." << std::endl;
@@ -556,10 +556,11 @@ void DrBASolver::optimize() {
         std::cout << "Average Times (s): Construct Problem: " << (avg_construct_time / static_cast<double>(iter + 1))
                   << " | Solve: " << (avg_solve_time / static_cast<double>(iter + 1))
                   << " | Update Poses: " << (avg_update_time / static_cast<double>(iter + 1)) << std::endl;
-        if (save_results_)
-            result_.save_full_result();
+        std::cout << "Scan loading so far: " << scan_manager_.load_seconds() << " s for "
+                  << scan_manager_.num_loads() << " scans" << std::endl;
+        result_.save_full_result();
 
-        if (iter != 0 && iter > opts_.num_coarse_iterations && (del_x_.norm() < opts_.convergence_tol || std::abs(prev_cost_ - cost_) < opts_.convergence_tol)) {
+        if (iter != 0 && (del_x_.norm() < opts_.convergence_tol || std::abs(prev_cost_ - cost_) < opts_.convergence_tol)) {
             std::cout << "Converged from: " << ((del_x_.norm() < opts_.convergence_tol ) ? "small pose update." : "small cost change.") << std::endl;
             break;
         }
