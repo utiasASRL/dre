@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import Imu
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
@@ -18,6 +19,29 @@ from cv_bridge import CvBridge
 import pandas as pd
 import cv2
 import time
+import queue
+import threading
+
+
+class ImageWriter:
+    """Writes images in order on a background thread; write() blocks while the queue is full."""
+    def __init__(self, max_queued=20):
+        self.queue = queue.Queue(maxsize=max_queued)
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def write(self, path, image):
+        self.queue.put((path, image))
+
+    def run(self):
+        while (item := self.queue.get()) is not None:
+            cv2.imwrite(*item)
+
+    def close(self):
+        """Writes the queued images and stops the thread."""
+        self.queue.put(None)
+        self.thread.join()
+
 
 class DroNode(Node):
     # Maximum time to wait for trailing IMU data after the end of a radar scan
@@ -154,6 +178,7 @@ class DroNode(Node):
         self.dro_opts = dro_opts
         self.save_diagnostics = dro_opts['log']['save_diagnostics']
         self.bridge = CvBridge()
+        self.image_writer = ImageWriter()
         self.get_logger().info("DRO ready")
 
 
@@ -486,7 +511,7 @@ class DroNode(Node):
 
     # Input local map needs to be in [0, 255] uint8 format np array
     def writeLocalMap(self, local_map, xy_theta, timestamp):
-        cv2.imwrite(os.path.join(self.local_map_output_path, str(timestamp) + '.png'), local_map)
+        self.image_writer.write(os.path.join(self.local_map_output_path, str(timestamp) + '.png'), local_map)
 
         df_data_2d = pd.DataFrame(np.array([timestamp, xy_theta[0], xy_theta[1], xy_theta[2]]).reshape(1, -1))
         df_data_2d[0] = df_data_2d[0].astype(np.int64)
@@ -498,13 +523,18 @@ class DroNode(Node):
 
     # Input cumulated_returns needs to be in [0, 255] uint8 format np array
     def writeCumulativeImage(self, cumulated_returns, timestamp):
-        cv2.imwrite(os.path.join(self.cumulative_return_output_path, str(timestamp) + '.png'), cumulated_returns)
+        self.image_writer.write(os.path.join(self.cumulative_return_output_path, str(timestamp) + '.png'), cumulated_returns)
 
 
 
 if __name__ == '__main__':
     rclpy.init()
     dro_node = DroNode()
-    rclpy.spin(dro_node)
-    dro_node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(dro_node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        dro_node.image_writer.close()
+        dro_node.destroy_node()
+        rclpy.try_shutdown()
