@@ -4,6 +4,8 @@ pandas
 scipy
 scikit-learn
 scikit-image
+numba
+coverage>=7.5  # numba fails to import with the older coverage that ROS installs
 opencv-python
 matplotlib
 PyYAML

@@ -11,6 +11,7 @@
 
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -247,9 +248,16 @@ class PogoNode : public rclcpp::Node {
                 << t0 << "," << t1 << "," << relative_pose[0] << "," << relative_pose[1] << "," << relative_pose[2] << "\n";
 
             pose_graph_->addLoopClosureEdge(t0, t1, relative_pose);
+            const auto start = std::chrono::steady_clock::now();
             pose_graph_->optimize();
+            const auto optimized = std::chrono::steady_clock::now();
             pose_graph_->printLastPose();
             writeTrajAndPublish();
+            const auto written = std::chrono::steady_clock::now();
+            RCLCPP_INFO(get_logger(), "Loop closure solve took %.1f ms, trajectory output %.1f ms (%zu poses).",
+                        std::chrono::duration<double, std::milli>(optimized - start).count(),
+                        std::chrono::duration<double, std::milli>(written - optimized).count(),
+                        pose_graph_->size());
         }
 
         std::unique_ptr<PoseGraph> pose_graph_;
