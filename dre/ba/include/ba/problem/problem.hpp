@@ -49,7 +49,7 @@ protected:
     explicit Problem(Options& opts)
                 : opts_(opts),
                     voxel_map_(opts.ba_opts.voxel_res),
-                    scan_manager_(opts.ba_opts.optimization_opts.max_loaded_scans),
+                    scan_manager_(),
                     result_(voxel_map_, scan_manager_, opts_.output_path),
                     initialized_(false) {
                 }

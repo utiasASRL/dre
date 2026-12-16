@@ -1,5 +1,7 @@
 #include <ba/solver/ba_solver.hpp>
 #include <iostream>
+#include <fstream>
+#include <string>
 #include <limits>
 #include <chrono>
 #include <algorithm>
@@ -13,6 +15,18 @@
 namespace ba {
 
 namespace {
+// MemAvailable from /proc/meminfo, 0 if unknown
+double available_memory_gb() {
+    std::ifstream meminfo("/proc/meminfo");
+    std::string key;
+    double kb = 0.0;
+    std::string unit;
+    while (meminfo >> key >> kb >> unit) {
+        if (key == "MemAvailable:") return kb * 1024.0 / 1e9;
+    }
+    return 0.0;
+}
+
 
 using TileKey = std::pair<int, int>;
 
@@ -28,6 +42,38 @@ bool scan_overlaps(double x, double y, double reach, const TileKey& key, double 
            y + reach >= min_y && y - reach < min_y + tile_size;
 }
 
+// Scans that can measure points in each square cell, by index and in order
+class ScanLookup {
+public:
+    ScanLookup(const std::vector<std::shared_ptr<Scan>>& scans, double range) : cell_(range / 4.0) {
+        const double reach = range + 0.01;
+        for (size_t k = 0; k < scans.size(); ++k) {
+            const Eigen::Vector2d p = scans[k]->pose2d().r_ab_inb();
+            const TileKey lo = tile_of(p.x() - reach, p.y() - reach, cell_);
+            const TileKey hi = tile_of(p.x() + reach, p.y() + reach, cell_);
+            for (int ix = lo.first; ix <= hi.first; ++ix) {
+                for (int iy = lo.second; iy <= hi.second; ++iy) {
+                    const double dx = std::max({0.0, ix * cell_ - p.x(), p.x() - (ix + 1) * cell_});
+                    const double dy = std::max({0.0, iy * cell_ - p.y(), p.y() - (iy + 1) * cell_});
+                    if (dx * dx + dy * dy <= reach * reach) {
+                        cells_[{ix, iy}].push_back(static_cast<int>(k));
+                    }
+                }
+            }
+        }
+    }
+
+    const std::vector<int>& at(double x, double y) const {
+        const auto it = cells_.find(tile_of(x, y, cell_));
+        return it == cells_.end() ? empty_ : it->second;
+    }
+
+private:
+    double cell_;
+    std::map<TileKey, std::vector<int>> cells_;
+    std::vector<int> empty_;
+};
+
 }  // namespace
 
 void DrBASolver::tile_problem() {
@@ -36,6 +82,36 @@ void DrBASolver::tile_problem() {
 
     const auto all_voxel_keys = voxel_map_.get_sorted_keys();
     const std::vector<int> scan_ids = scan_manager_.get_all_scan_ids();
+
+    // Keyframes that fit in the memory budget, after the solve's dense matrices (shared and per
+    // thread), images being decoded and the rest of the process
+    double budget_gb = full_opts_.ba_opts.optimization_opts.max_memory_gb;
+    if (budget_gb <= 0.0) {
+        budget_gb = 0.8 * available_memory_gb();
+        std::cout << "Using 80% of available memory: " << budget_gb << " GB" << std::endl;
+    }
+    if (budget_gb > 0.0) {
+        std::size_t scan_bytes = 0;
+        std::size_t read_bytes = 0;
+        for (int scan_id : scan_ids) {
+            const auto scan = scan_manager_.get_scan(scan_id);
+            scan_bytes = std::max(scan_bytes, scan->data_bytes());
+            read_bytes = std::max(read_bytes, scan->read_bytes());
+        }
+        const int threads = omp_get_max_threads();
+        const double states = 3.0 * static_cast<double>(scan_manager_.num_active_scans());
+        const double fixed_gb = ((threads + 2) * states * states * sizeof(double) +
+                                 threads * static_cast<double>(read_bytes) +
+                                 voxel_map_.size() * 64.0) / 1e9 + 0.2;
+        const double scan_gb = static_cast<double>(scan_bytes) / 1e9;
+        if (budget_gb - fixed_gb < scan_gb) {
+            throw std::runtime_error("max_memory_gb (" + std::to_string(budget_gb) + ") is below the " +
+                                     std::to_string(fixed_gb) + " GB needed besides keyframes");
+        }
+        scan_manager_.set_max_loaded_scans(static_cast<std::size_t>((budget_gb - fixed_gb) / scan_gb));
+        std::cout << "Memory budget " << budget_gb << " GB: " << fixed_gb << " GB fixed, "
+                  << scan_manager_.max_loaded_scans() << " keyframes of " << scan_gb * 1e3 << " MB" << std::endl;
+    }
     const std::size_t max_loaded = scan_manager_.max_loaded_scans();
 
     if (scan_ids.size() <= max_loaded) {
@@ -77,8 +153,8 @@ void DrBASolver::tile_problem() {
         if (max_scans_in_tile <= max_loaded) break;
         if (tile_size * 0.75 < min_tile_size) {
             throw std::runtime_error("Even " + std::to_string(tile_size) + " m tiles need " +
-                                     std::to_string(max_scans_in_tile) + " scans in memory: raise max_loaded_scans (" +
-                                     std::to_string(max_loaded) + ") or lower max_dist");
+                                     std::to_string(max_scans_in_tile) + " scans in memory (" +
+                                     std::to_string(max_loaded) + " fit): raise max_memory_gb or lower max_dist");
         }
         tile_size *= 0.75;
     }
@@ -100,7 +176,7 @@ void DrBASolver::tile_problem() {
         tiles_.push_back(std::move(tile));
     }
     std::cout << "Tiling complete: " << tiles_.size() << " tiles of " << tile_size << " m." << std::endl;
-    std::cout << "Max scans in a tile: " << max_scans_in_tile << " (max_loaded_scans " << max_loaded << ")" << std::endl;
+    std::cout << "Max scans in a tile: " << max_scans_in_tile << " (" << max_loaded << " fit in memory)" << std::endl;
     std::cout << "Max voxels in a tile: " << max_voxels_in_tile << std::endl;
 }
 
@@ -214,132 +290,120 @@ void DrBASolver::construct_problem() {
     }
     rel_pose_prior_time = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - rel_pose_start_time).count();
 
-    // Loop through each tile
+    // Per-thread accumulators, summed once after all tiles
+    const int num_threads = omp_get_max_threads();
+    std::vector<Eigen::MatrixXd> lhs_threads(num_threads);
+    std::vector<Eigen::VectorXd> rhs_threads(num_threads);
+    std::vector<double> cost_threads(num_threads, 0.0);
+    #pragma omp parallel
+    {
+        const int t = omp_get_thread_num();
+        lhs_threads[t].setZero(states_size, states_size);
+        rhs_threads[t].setZero(states_size);
+    }
+
+    // One measurement of a voxel, weighted by its standard deviation
+    struct Observation {
+        double intensity;
+        double weight;
+        Eigen::Matrix<double, 1, 3> jacobian;
+        int state;  // first state index, -1 for the fixed pose
+    };
+
     for (const auto& tile : tiles_) {
-        // Load in data for scans in this tile
-        // Note this will fail if max_loaded_scans is too small
+        // Note this will fail if the tile does not fit in memory
         scan_manager_.load_data(tile.scan_ids);
 
-        // Pre-compute active state indices for this tile (excluding fixed first pose)
-        std::vector<int> active_state_indices;
+        std::vector<std::shared_ptr<Scan>> tile_scans;
+        std::vector<int> tile_states;
         for (int scan_id : tile.scan_ids) {
-            int scan_idx = scan_manager_.id_to_idx(scan_id);
-            if (scan_idx > 0) {  // Skip first fixed pose
-                active_state_indices.push_back((scan_idx - 1) * 3);
-            }
+            const int scan_idx = scan_manager_.id_to_idx(scan_id);
+            tile_scans.push_back(scan_manager_.get_scan(scan_id));
+            tile_states.push_back(scan_idx > 0 ? (scan_idx - 1) * 3 : -1);
         }
-        int num_active_states = active_state_indices.size() * 3;  // Each pose has 3 DOF
+        const ScanLookup lookup(tile_scans, full_opts_.ba_opts.frame_processing_opts.max_dist);
 
-        std::unordered_map<int,int> global_to_local;
-        global_to_local.reserve(active_state_indices.size());
-
-        
-        for (size_t i = 0; i < active_state_indices.size(); ++i)
-            global_to_local[active_state_indices[i]] = i * 3;
-
-        const auto& filtered_voxels = tile.voxel_indices;
         const auto start_voxel_time = std::chrono::high_resolution_clock::now();
+        #pragma omp parallel
+        {
+            const int t = omp_get_thread_num();
+            Eigen::MatrixXd& lhs_t = lhs_threads[t];
+            Eigen::VectorXd& rhs_t = rhs_threads[t];
+            std::vector<Observation> obs;
+            obs.reserve(tile_scans.size());
 
-#pragma omp parallel
-{
-        Eigen::MatrixXd lhs_local = Eigen::MatrixXd::Zero(lhs_.rows(), lhs_.cols());
-        Eigen::VectorXd rhs_local = Eigen::VectorXd::Zero(rhs_.size());
-        double cost_local = 0.0;
+            #pragma omp for schedule(static)
+            for (size_t v = 0; v < tile.voxel_indices.size(); ++v) {
+                const auto& voxel_idx = tile.voxel_indices[v];
+                const double voxel_x = static_cast<double>(voxel_idx.first) * voxel_map_.res();
+                const double voxel_y = static_cast<double>(voxel_idx.second) * voxel_map_.res();
 
-        // Loop through all voxels in this tile
-        #pragma omp for schedule(static)
-        for (size_t v = 0; v < filtered_voxels.size(); ++v) {
-            const auto& voxel_idx = filtered_voxels[v];
-
-            double voxel_x = static_cast<double>(voxel_idx.first) * voxel_map_.res();
-            double voxel_y = static_cast<double>(voxel_idx.second) * voxel_map_.res();
-            
-            // Use local Jacobian with only active states
-            int max_scans = tile.scan_ids.size();
-            Eigen::MatrixXd J_local = Eigen::MatrixXd::Zero(max_scans, num_active_states);
-            Eigen::VectorXd B = Eigen::VectorXd::Zero(max_scans);
-            Eigen::VectorXd weighted_ones = Eigen::VectorXd::Zero(max_scans);
-            int scan_count = 0;
-
-            // Loop through all scans that cover this tile
-            for (const int scan_id : tile.scan_ids) {                
-                int scan_idx = scan_manager_.id_to_idx(scan_id);
-                auto scan = scan_manager_.get_scan(scan_id);
-
-                // Interpolate intensity and Jacobian
-                std::optional<Scan::Measurement> interp_meas = scan->interpolate(voxel_x, voxel_y);
-                // If scan is outside coverage, no intensity will be provided
-                if (!interp_meas.has_value()) {
+                obs.clear();
+                for (const int k : lookup.at(voxel_x, voxel_y)) {
+                    std::optional<Scan::Measurement> meas = tile_scans[k]->interpolate(voxel_x, voxel_y);
+                    if (!meas.has_value()) {
+                        continue;
+                    }
+                    const double inv_std = 1.0 / std::sqrt(meas->covariance);
+                    obs.push_back({meas->intensity * inv_std, inv_std, meas->jacobian * inv_std, tile_states[k]});
+                }
+                if (obs.empty()) {
                     continue;
                 }
 
-                // Weight everything by square root of measurement covariance
-                double I_meas = interp_meas->intensity;
-                double meas_cov = interp_meas->covariance;
-                Eigen::Matrix<double, 1, 3> d_beta_d_T = interp_meas->jacobian / std::sqrt(meas_cov);
-
-                // Assemble into local Jacobian
-                B(scan_count) = I_meas / std::sqrt(meas_cov);
-                weighted_ones(scan_count) = 1.0 / std::sqrt(meas_cov);
-                if (scan_idx > 0) {
-                    // Find position in local Jacobian
-                    auto it = global_to_local.find((scan_idx - 1) * 3);
-                    if (it != global_to_local.end())
-                        J_local.block<1,3>(scan_count, it->second) = d_beta_d_T;
+                // Residual r = P b with P = w w^T / |w|^2 - I, so P^T P = I - w w^T / |w|^2
+                double w_sq = 0.0;
+                double w_dot_b = 0.0;
+                for (const auto& o : obs) {
+                    w_sq += o.weight * o.weight;
+                    w_dot_b += o.weight * o.intensity;
                 }
+                const double mean = w_dot_b / w_sq;
 
-                scan_count++;
-            }
-            
-            if (scan_count == 0) {
-                // No scans cover this voxel
-                continue;
-            }
-            
-            // Trim to actual scan count
-            J_local.conservativeResize(scan_count, num_active_states);
-            B.conservativeResize(scan_count);
-            weighted_ones.conservativeResize(scan_count);
-
-            // Compute projection matrix
-            Eigen::MatrixXd P = (weighted_ones * weighted_ones.transpose()) / (weighted_ones.squaredNorm()) - Eigen::MatrixXd::Identity(scan_count, scan_count);
-
-            // Compute residual
-            Eigen::MatrixXd PtP = P.transpose() * P;
-
-            // Compute local contributions
-            Eigen::MatrixXd H_local = J_local.transpose() * PtP * J_local;
-            Eigen::VectorXd g_local = J_local.transpose() * PtP * B;
-
-            // Scatter to global lhs_ and rhs_
-            for (size_t i = 0; i < active_state_indices.size(); ++i) {
-                int gi = active_state_indices[i];
-
-                // diagonal
-                lhs_local.block<3,3>(gi, gi) += H_local.block<3,3>(i*3, i*3);
-
-                for (size_t j = i + 1; j < active_state_indices.size(); ++j) {
-                    int gj = active_state_indices[j];
-                    auto Hij = H_local.block<3,3>(i*3, j*3);
-
-                    lhs_local.block<3,3>(gi, gj) += Hij;
+                double residual_sq = 0.0;
+                for (const auto& o : obs) {
+                    const double r = o.intensity - o.weight * mean;  // (P^T P b)_k, equal to -(P b)_k
+                    residual_sq += r * r;
+                    if (o.state >= 0) {
+                        rhs_t.segment<3>(o.state) += o.jacobian.transpose() * r;
+                    }
                 }
+                cost_threads[t] += 0.5 * residual_sq;
 
-                rhs_local.segment<3>(gi) += g_local.segment<3>(i*3);
+                // Upper triangle of J^T P^T P J over the observing poses
+                for (size_t k = 0; k < obs.size(); ++k) {
+                    const int gk = obs[k].state;
+                    if (gk < 0) {
+                        continue;
+                    }
+                    for (size_t l = k; l < obs.size(); ++l) {
+                        const int gl = obs[l].state;
+                        if (gl < 0) {
+                            continue;
+                        }
+                        const double ptp = (k == l ? 1.0 : 0.0) - obs[k].weight * obs[l].weight / w_sq;
+                        if (gk <= gl) {
+                            lhs_t.block<3, 3>(gk, gl).noalias() += ptp * obs[k].jacobian.transpose() * obs[l].jacobian;
+                        } else {
+                            lhs_t.block<3, 3>(gl, gk).noalias() += ptp * obs[l].jacobian.transpose() * obs[k].jacobian;
+                        }
+                    }
+                }
             }
-
-            cost_local += 0.5 * (P * B).squaredNorm();
         }
-        #pragma omp critical
-        {
-            lhs_ += lhs_local;
-            rhs_ += rhs_local;
-            cost_ += cost_local;
-        }
-}
-
         const auto end_voxel_time = std::chrono::high_resolution_clock::now();
         avg_per_voxel_time += std::chrono::duration<double>(end_voxel_time - start_voxel_time).count();
+    }
+
+    #pragma omp parallel for schedule(static)
+    for (int col = 0; col < states_size; ++col) {
+        for (int t = 0; t < num_threads; ++t) {
+            lhs_.col(col) += lhs_threads[t].col(col);
+        }
+    }
+    for (int t = 0; t < num_threads; ++t) {
+        rhs_ += rhs_threads[t];
+        cost_ += cost_threads[t];
     }
 
     // Finalize timing
@@ -409,17 +473,14 @@ void DrBASolver::update_map() {
     // Loop through each tile
     for (const auto& tile : tiles_) {
         // Load in data for scans in this tile
-        // Note this will fail if max_loaded_scans is too small
+        // Note this will fail if the tile does not fit in memory
         scan_manager_.load_data(tile.scan_ids);
 
-        // Pre-compute active state indices for this tile (excluding fixed first pose)
-        std::vector<int> active_state_indices;
+        std::vector<std::shared_ptr<Scan>> tile_scans;
         for (int scan_id : tile.scan_ids) {
-            int scan_idx = scan_manager_.id_to_idx(scan_id);
-            if (scan_idx > 0) {  // Skip first fixed pose
-                active_state_indices.push_back((scan_idx - 1) * 3);
-            }
+            tile_scans.push_back(scan_manager_.get_scan(scan_id));
         }
+        const ScanLookup lookup(tile_scans, full_opts_.ba_opts.frame_processing_opts.max_dist);
 
         // Loop through all voxels in this tile
         #pragma omp parallel for schedule(static)
@@ -434,11 +495,8 @@ void DrBASolver::update_map() {
             Eigen::VectorXd weighted_ones = Eigen::VectorXd::Zero(max_scans);
             int scan_count = 0;
 
-            // Loop through all scans that cover this tile
-            for (const int scan_id : tile.scan_ids) {          
-                auto scan = scan_manager_.get_scan(scan_id);      
-                // Interpolate intensity and Jacobian
-                std::optional<Scan::Measurement> interp_meas = scan->interpolate(voxel_x, voxel_y);
+            for (const int k : lookup.at(voxel_x, voxel_y)) {
+                std::optional<Scan::Measurement> interp_meas = tile_scans[k]->interpolate(voxel_x, voxel_y);
                 // If scan is outside coverage, no intensity will be provided
                 if (!interp_meas.has_value()) {
                     continue;

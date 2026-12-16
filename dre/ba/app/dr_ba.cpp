@@ -16,6 +16,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <Eigen/Core>
 #include <omp.h>
+#include <malloc.h>
 
 #include <chrono>
 #include <filesystem>
@@ -24,6 +25,8 @@
 namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
+    // Give large buffers back to the system when freed, so reloading keyframes stays within max_memory_gb
+    mallopt(M_MMAP_THRESHOLD, 1 << 20);
     try {
         fs::path config_path;
         if (argc > 1) {

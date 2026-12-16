@@ -11,6 +11,7 @@
 #include <fstream>
 #include <cstring>
 #include <optional>
+#include <cmath>
 
 namespace ba {
 
@@ -48,6 +49,12 @@ public:
         // Read dimensions from the PNG header (decoding the full image here
         // just for its size is too slow).
         std::tie(img_width_, img_height_) = read_png_dimensions(img_path_);
+
+        // Keep only the centre that measurements within max_range can reach
+        crop_x_ = crop_margin(img_width_);
+        crop_y_ = crop_margin(img_height_);
+        img_width_ -= 2 * crop_x_;
+        img_height_ -= 2 * crop_y_;
     }
 
     // Read image dimensions from a PNG's IHDR chunk without decoding the image
@@ -124,6 +131,16 @@ public:
     bool data_loaded() const override {
         return local_map_.size() != 0 || local_map_u8_.size() != 0;
     }
+    std::size_t read_bytes() const override {
+        return static_cast<std::size_t>(img_width_ + 2 * crop_x_) * (img_height_ + 2 * crop_y_);
+    }
+    std::size_t data_bytes() const override {
+        if (img_path_.empty()) {
+            return sizeof(float) * (local_map_.size() + cumul_img_.size());
+        }
+        const std::size_t pixels = static_cast<std::size_t>(img_width_) * img_height_;
+        return pixels * (cumul_img_path_.has_value() ? 2 : 1);
+    }
 
 private:
     double res_;
@@ -140,6 +157,15 @@ private:
     Eigen::MatrixXf cumul_img_;
     ImageU8 local_map_u8_;
     ImageU8 cumul_u8_;
+
+    // Pixels to drop on each side of a dimension, keeping max_range plus an interpolation margin
+    int crop_margin(int size) const {
+        const double half = std::ceil(max_range_ / res_) + 2.0;
+        const double margin = std::floor(0.5 * (size - 1) - half);
+        return (std::isfinite(margin) && margin > 0.0) ? static_cast<int>(margin) : 0;
+    }
+    int crop_x_ = 0;
+    int crop_y_ = 0;
 
     float local_map_at(int row, int col) const;
     float cumul_at(int row, int col) const;

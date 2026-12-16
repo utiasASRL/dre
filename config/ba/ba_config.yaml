@@ -36,4 +36,4 @@ optimization:
     use_pose_prior: false
     translation_std: 1.0  # m
     rotation_std: 0.1  # degrees
-  max_loaded_scans: 500  # max keyframes in memory at once, sets the tile size (<1: all, one tile)
+  max_memory_gb: 0  # RAM for keyframes and the solve, sets the tile size (0: 80% of available)

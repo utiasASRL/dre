@@ -290,7 +290,7 @@ It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (bo
 ```bash
 python3 evaluate.py output/ba --data /path/to/boreas_data
 ```
-Each keyframe measures voxels within `max_dist` of it. `max_loaded_scans` caps how many keyframes are held in memory. `dr_ba` splits the map into square tiles, processed one at a time, and picks the largest tile size (at most 100 m) whose keyframes fit under the cap; it stops if even small tiles don't fit. The tiling does not change the result, and a larger cap only means fewer reloads. Keep the cap below the number of keyframes: when all fit, `dr_ba` uses a single tile, which is much slower. A full Boreas sequence (about 1250 keyframes) with a cap of 500 used 100 m tiles, about 12 GB, and took about 18 min on 16 threads.
+Each keyframe measures voxels within `max_dist` of it, so only that part of its local map is loaded. `max_memory_gb` bounds the RAM used for keyframes and the solve (0, the default, takes 80% of the memory available at start). If all keyframes don't fit, `dr_ba` splits the map into square tiles, processed one at a time, picking the largest tile size (at most 100 m) whose keyframes fit; it stops if even small tiles don't fit. The tiling does not change the result: more memory only means fewer reloads. A full Boreas sequence (about 1250 keyframes) fits in one tile in about 12 GB and takes about 1 min on 16 threads.
 
 The resulting `voxel_map.bin` can be used for localization (step 4).
 

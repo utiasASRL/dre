@@ -34,8 +34,8 @@ OptimizationOptions load_optimization_options(const YAML::Node& config) {
         opts.cumul_thresh = config["cumul_thresh"].as<double>();
     if (config["zero_thresh"])
         opts.zero_thresh = config["zero_thresh"].as<double>();
-    if (config["max_loaded_scans"])
-        opts.max_loaded_scans = config["max_loaded_scans"].as<int>();
+    if (config["max_memory_gb"])
+        opts.max_memory_gb = config["max_memory_gb"].as<double>();
 
     return opts;
 }

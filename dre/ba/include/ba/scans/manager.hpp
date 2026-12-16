@@ -26,12 +26,11 @@ public:
 
     std::size_t max_loaded_scans() const { return max_loaded_scans_; }
 
-    void set_max_loaded_scans(int max_loaded_scans) {
-        if (max_loaded_scans >= 1) {
-            max_loaded_scans_ = static_cast<size_t>(max_loaded_scans);
-        } else {
+    void set_max_loaded_scans(std::size_t max_loaded_scans) {
+        if (max_loaded_scans < 1) {
             throw std::invalid_argument("max_loaded_scans must be >= 1");
         }
+        max_loaded_scans_ = max_loaded_scans;
     }
 
     void add_scan(std::shared_ptr<Scan> scan) {

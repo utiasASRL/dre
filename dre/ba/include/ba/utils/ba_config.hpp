@@ -23,7 +23,7 @@ struct OptimizationOptions {
     bool use_cumul_thresh = true;
     double cumul_thresh = 1.0;   // threshold to ignore measurements with too high a cumulative return
     double zero_thresh = 1.0;    // max cumul return threshold to consider a measurement as zero return
-    int max_loaded_scans = 0;   // max number of scans to keep loaded in memory at once (<1 all)
+    double max_memory_gb = 0.0;  // RAM for keyframe images and the solve (<=0: 80% of available)
 };
 
 struct FrameProcessingOptions {

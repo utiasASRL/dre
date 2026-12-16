@@ -83,6 +83,8 @@ public:
 	virtual void load_data() = 0;
 	virtual void unload_data() = 0;
 	virtual bool data_loaded() const = 0;
+	virtual std::size_t data_bytes() const = 0;  // memory used once loaded
+	virtual std::size_t read_bytes() const = 0;  // temporary memory while loading
 
 protected:
 	Scan(int64_t timestamp, int scan_id, const double meas_std, const lgmath::se3::Transformation &pose)

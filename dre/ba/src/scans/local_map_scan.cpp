@@ -153,9 +153,10 @@ void LocalMapScan::load_data() {
         }
         return img;
     };
-    cv::cv2eigen(read(img_path_), local_map_u8_);
+    const cv::Rect centre(crop_x_, crop_y_, img_width_, img_height_);
+    cv::cv2eigen(read(img_path_)(centre), local_map_u8_);
     if (cumul_img_path_.has_value()) {
-        cv::cv2eigen(read(cumul_img_path_.value()), cumul_u8_);
+        cv::cv2eigen(read(cumul_img_path_.value())(centre), cumul_u8_);
     }
 }
 
