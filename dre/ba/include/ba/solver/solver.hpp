@@ -16,29 +16,15 @@ namespace ba {
 class Solver {
 public:
 
-    static OptimizationOptions select_optimization_options(Problem& problem) {
-        if (problem.type() == "ba") {
-            return problem.opts().ba_opts.optimization_opts;
-        }
-        if (problem.type() == "map") {
-            return problem.opts().map_opts.optimization_opts;
-        }
-        if (problem.type() == "loc") {
-            return problem.opts().loc_opts.optimization_opts;
-        }
-        throw std::invalid_argument("Unknown problem type: " + problem.type());
-    }
-
     Solver(Problem& problem)
         : problem_(problem),
           full_opts_(problem.opts()),
           result_(problem.result()),
           scan_manager_(problem.scan_manager()),
           voxel_map_(problem.voxel_map()),
-          pose_priors_(problem.pose_priors()),
-          save_results_(problem_.opts().save_result)
+          pose_priors_(problem.pose_priors())
         {
-            opts_ = select_optimization_options(problem);
+            opts_ = problem.opts().ba_opts.optimization_opts;
             cost_ = std::numeric_limits<double>::max();
             prev_cost_ = std::numeric_limits<double>::max();
             alpha_ = opts_.alpha;
@@ -62,7 +48,6 @@ protected:
     ScanManager& scan_manager_;
     VoxelMap& voxel_map_;
     const Problem::PriorMap& pose_priors_;
-    bool save_results_;
     OptimizationOptions opts_;
 
     // Variables to be passed around

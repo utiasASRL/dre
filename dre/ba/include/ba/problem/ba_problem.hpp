@@ -7,7 +7,7 @@ namespace ba {
 
 class BAProblem : public Problem {
 public:
-    BAProblem(Options& opts) : Problem("ba", opts) {}
+    explicit BAProblem(Options& opts) : Problem(opts) {}
 
     void validate_opts() override;
     void init_seq_id() override;
@@ -21,8 +21,8 @@ public:
     void finalize() override;
 
 private:
-
-
+    // Trajectory file the scan poses are initialized from
+    fs::path init_poses_file() const;
 };
 
 }   // namespace ba

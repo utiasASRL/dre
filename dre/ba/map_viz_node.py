@@ -4,7 +4,6 @@ publishes it as a plot_paper-style image, and overlays the current
 /dro_local_map_info position as a green dot."""
 
 import os
-import struct
 import time
 import warnings
 
@@ -21,6 +20,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from dre.msg import DRLEstimate
+from voxel_map_io import load_voxel_map, rasterize, to_display
 
 
 def load_config():
@@ -30,23 +30,6 @@ def load_config():
     with open(config_path, "r") as f:
         config = yaml.safe_load(f)
     return config, config_path
-
-
-VOXEL_DTYPE = np.dtype([("x", "<i4"), ("y", "<i4"), ("intensity", "<f8")])
-
-
-def load_voxel_map(file_path):
-    """Returns (res, poses, voxels) with voxels as a structured numpy array
-    (fields x, y, intensity), parsed in one vectorized read."""
-    poses = []
-    with open(file_path, "rb") as f:
-        res, num_poses, num_voxels = struct.unpack("<dII", f.read(16))
-        pose_fmt = struct.Struct("<idddd")
-        for _ in range(num_poses):
-            pose_id, x, y, yaw, ate = pose_fmt.unpack(f.read(pose_fmt.size))
-            poses.append((pose_id, x, y, yaw, ate))
-        voxels = np.fromfile(f, dtype=VOXEL_DTYPE, count=num_voxels)
-    return res, poses, voxels
 
 
 class MapVizNode(Node):
@@ -109,7 +92,8 @@ class MapVizNode(Node):
         # instead of taking the whole node down.
         try:
             t0 = time.perf_counter()
-            res, poses, voxels = load_voxel_map(map_path)
+            voxel_map = load_voxel_map(map_path)
+            res, poses, voxels = voxel_map.res, voxel_map.poses, voxel_map.voxels
             if len(voxels) == 0:
                 raise ValueError("voxel map has no voxels")
             t_load = time.perf_counter() - t0
@@ -117,15 +101,8 @@ class MapVizNode(Node):
                 f"Loaded {len(voxels)} voxels, res={res:.3f} m, {len(poses)} poses"
             )
 
-            # Rasterize (same convention as render_localization_video_frames)
             t1 = time.perf_counter()
-            vals = voxels["intensity"].astype(np.float32)
-            ix, iy = voxels["x"].copy(), -voxels["y"]
-            ix_min, ix_max = ix.min(), ix.max()
-            iy_min, iy_max = iy.min(), iy.max()
-            vals = np.clip(vals, 0.0, 0.6) / 0.3
-            img = np.full((ix_max - ix_min + 1, iy_max - iy_min + 1), np.nan, dtype=np.float32)
-            img[ix - ix_min, iy - iy_min] = vals
+            img, extent = rasterize(voxels, res)
 
             # Downsample to ~2x the figure's pixel size (nan-aware block max) so
             # the matplotlib draw cost stays constant instead of growing with map
@@ -142,11 +119,7 @@ class MapVizNode(Node):
                     warnings.simplefilter("ignore", category=RuntimeWarning)
                     img = np.nanmax(padded.reshape(hp // factor, factor, wp // factor, factor), axis=(1, 3))
                 # Extent covers the padded area so pixel centers stay aligned
-                extent = [ix_min * res, (ix_min + hp) * res,
-                          iy_min * res, (iy_min + wp) * res]
-            else:
-                extent = [ix_min * res, (ix_max + 1) * res,
-                          iy_min * res, (iy_max + 1) * res]
+                extent = [extent[0], extent[0] + hp * res, extent[2], extent[2] + wp * res]
             t_raster = time.perf_counter() - t1
 
             t2 = time.perf_counter()
@@ -159,9 +132,10 @@ class MapVizNode(Node):
             if self.plot_poses and poses:
                 for p in poses:
                     pts = np.array([[self.veh_len/2, 0.], [-self.veh_len/2, self.veh_wid/2], [-self.veh_len/2, -self.veh_wid/2]])
-                    c, s = np.cos(-p[3]), np.sin(-p[3])
+                    x, y, yaw = to_display(p[1], p[2], p[3])
+                    c, s = np.cos(yaw), np.sin(yaw)
                     pts = pts @ np.array([[c, -s], [s, c]]).T
-                    pts[:, 0] += p[1]; pts[:, 1] += -p[2]
+                    pts[:, 0] += x; pts[:, 1] += y
                     ax.add_patch(Polygon(pts, closed=True, facecolor="#00FF00",
                                          edgecolor="black", linewidth=1.2, zorder=6))
 

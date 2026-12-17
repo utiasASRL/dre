@@ -17,7 +17,7 @@ public:
     DrBASolver(Problem& problem) : Solver(problem) {}
 
     void tile_problem();
-    void construct_problem(double downsample_factor = 1.0);
+    void construct_problem();
     bool solve();
     void update_poses();
     void update_map();

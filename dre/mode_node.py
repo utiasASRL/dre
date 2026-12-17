@@ -43,6 +43,7 @@ DRE_PACKAGE_ROOT = os.path.dirname(
 # auto-populate by sequence with no risk of the two ever writing the same file.
 POSES_OUTPUT_PATH = os.path.join(DRE_PACKAGE_ROOT, "output", "poses")
 MAPS_OUTPUT_PATH = os.path.join(DRE_PACKAGE_ROOT, "output", "maps")
+LOC_OUTPUT_PATH = os.path.join(DRE_PACKAGE_ROOT, "output", "loc")
 
 # Shared across modes that need them — same instance re-used, never mutated.
 DRO_NODE_ENTRY = {
@@ -74,7 +75,11 @@ MAP_VIZ_NODE_ENTRY = {"package": "dre", "executable": "map_viz_node", "args": []
 LOC_NODE_ENTRY = {
     "package": "dre",
     "executable": "loc_node",
-    "args": ["--ros-args", "-p", f"config_file:={CONFIG_LOC_PATH}"],
+    "args": [
+        "--ros-args",
+        "-p", f"config_file:={CONFIG_LOC_PATH}",
+        "-p", f"output_path:={LOC_OUTPUT_PATH}",
+    ],
 }
 INITIAL_POSE_SELECTOR_ENTRY = {"package": "dre", "executable": "initial_pose_selector", "args": []}
 LOC_VIZ_NODE_ENTRY = {"package": "dre", "executable": "loc_viz_node", "args": []}
@@ -144,8 +149,6 @@ MODE_TABLE = {
     ],
     "localization": [
         DRO_NODE_ENTRY,
-        RAPLACE_NODE_ENTRY,
-        REGISTRATION_NODE_ENTRY,
         LOC_NODE_ENTRY,
         INITIAL_POSE_SELECTOR_ENTRY,
         LOC_VIZ_NODE_ENTRY,
@@ -162,8 +165,10 @@ class ModeNode(Node):
 
         self.declare_parameter("mode", "dro")
         self.declare_parameter("headless", False)
+        self.declare_parameter("save_ba_inputs", False)
         mode = self.get_parameter("mode").get_parameter_value().string_value
         self.headless_ = self.get_parameter("headless").get_parameter_value().bool_value
+        self.save_ba_inputs_ = self.get_parameter("save_ba_inputs").get_parameter_value().bool_value
         self.mode_table_ = MODE_TABLE
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -185,8 +190,8 @@ class ModeNode(Node):
         desired_names = {e["executable"] for e in desired}
 
         # Every node restarts fresh on any mode switch, even ones needed in both
-        # the old and new mode (e.g. raplace_node runs in pogo/mapping/localization
-        # but behaves differently in each): several nodes hold internal state
+        # the old and new mode (e.g. raplace_node runs in both pogo and mapping):
+        # several nodes hold internal state
         # (raplace_node's history, initial_pose_selector's/loc_node's map state)
         # that's specific to how they were configured for the mode that started
         # them, so leaving one running across a switch risked carrying stale
@@ -235,6 +240,8 @@ class ModeNode(Node):
         # proc.pid IS the node process.
         exe_path = os.path.join(get_package_prefix(package), "lib", package, executable)
         cmd = [exe_path] + list(extra_args)
+        if executable == "dro_node" and self.save_ba_inputs_:
+            cmd += ["-p", "save_ba_inputs:=true"]
         self.get_logger().info(f"Starting node '{executable}': {' '.join(cmd)}")
 
         # New process group (defense-in-depth): if the node itself ever spawns

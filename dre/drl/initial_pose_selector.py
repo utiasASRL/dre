@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Interactive pose selector for initialization. Click on the map to set initial pose."""
+"""Publishes loc_node's initial pose on /initialpose: the map pose of DRO's odometry origin.
+
+init_mode: start (map origin), selector (click the vehicle's current pose on the map),
+gt (from the ground truth of the map and live sequences), auto (not implemented)."""
 
 import os
-import struct
+import sys
 import time
 import cv2
 import numpy as np
@@ -18,7 +21,12 @@ from geometry_msgs.msg import PoseWithCovarianceStamped, Pose, Point, Quaternion
 from sensor_msgs.msg import Image
 from scipy.spatial.transform import Rotation as R
 
-from dre.msg import DRLEstimate
+from dre.msg import DRLEstimate, LocalMapInfo, RadarInfo
+from radar_datasets import open_sequence
+
+# Shared voxel map reader, next to this script once installed
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "ba"))
+from voxel_map_io import load_voxel_map, rasterize, to_display, voxel_dict  # noqa: E402
 
 # init_mode="auto": pause between chunk publishes so they're visible one-by-one in
 # rviz instead of flashing by faster than the eye can follow.
@@ -36,26 +44,39 @@ AUTO_LOCAL_MAP_RES = 0.1          # m/pixel, matches DRO's local_map_res
 AUTO_MAX_LOCAL_MAP_RANGE = 100.0  # meters (half-width), matches DRO's max_local_map_range
 
 
-def load_voxel_map(file_path):
-    """Load voxel map and return resolution, voxels, and mapping-node poses."""
-    voxels = {}
-    poses = []
-    with open(file_path, "rb") as f:
-        res, = struct.unpack("<d", f.read(8))
-        num_poses, = struct.unpack("<I", f.read(4))
-        num_voxels, = struct.unpack("<I", f.read(4))
-        pose_fmt = struct.Struct("<idddd")
-        for _ in range(num_poses):
-            pose_id, x, y, yaw, ate = pose_fmt.unpack(f.read(pose_fmt.size))
-            poses.append((pose_id, x, y, yaw, ate))
-        vox_fmt = struct.Struct("<iid")
-        for _ in range(num_voxels):
-            data = f.read(vox_fmt.size)
-            if len(data) < vox_fmt.size:
-                break
-            x, y, intensity = vox_fmt.unpack(data)
-            voxels[(x, y)] = intensity
-    return res, voxels, poses
+def se2_compose(a, b):
+    """Pose b, given in the frame of pose a, in the frame a is given in. Poses are (x, y, yaw)."""
+    c, s = np.cos(a[2]), np.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
+
+
+def se2_inverse(a):
+    c, s = np.cos(a[2]), np.sin(a[2])
+    return (-(c * a[0] + s * a[1]), s * a[0] - c * a[1], -a[2])
+
+
+def load_gt(data_path, sequence_id):
+    """Ground truth (times in us, T_world_radar) of a sequence under data_path."""
+    gt = open_sequence(os.path.join(data_path, sequence_id)).gt_radar_poses()
+    if gt is None:
+        raise ValueError(f"{sequence_id} has no ground truth")
+    return gt
+
+
+def planar_gt_pose(gt, t_us):
+    """Planar 4x4 T_world_radar from ground truth (times, T) at t_us, kept upside down for
+    sensors mounted upside down, so relative poses come out in the radar frame."""
+    times, T = gt
+    if not times[0] <= t_us <= times[-1]:
+        raise ValueError(f"t={t_us} is outside the ground truth")
+    yaw = np.unwrap(np.arctan2(T[:, 1, 0], T[:, 0, 0]))
+    x, y, h = (np.interp(t_us, times, v) for v in (T[:, 0, 3], T[:, 1, 3], yaw))
+    flip = np.sign(T[np.argmin(np.abs(times - t_us)), 2, 2])
+    P = np.eye(4)
+    P[:2, :2] = [[np.cos(h), -np.sin(h)], [np.sin(h), np.cos(h)]]
+    P[:2, 3] = x, y
+    P[:3, 1:3] *= flip
+    return P
 
 
 def rasterize_voxel_grid(voxels, res):
@@ -141,9 +162,35 @@ class InitialPoseSelectorNode(Node):
             DRLEstimate, "/drl_estimate", self.on_drl_estimate_received, 10
         )
 
+        # DRO's latest pose in its odometry frame, to turn a vehicle pose into an origin pose
+        self.dro_pose_ = None
+        self.dro_stamp_us_ = None
+        self.sequence_id_ = None
+        self.live_gt_ = None
+        self.published_ = False
+        self.dro_sub_ = self.create_subscription(
+            LocalMapInfo, "/dro_local_map_info", self.on_dro_pose, 10
+        )
+
         # Dispatch on init_mode
         if self.init_mode_ == "start":
-            self.publish_start_pose()
+            self.get_logger().info("init_mode='start'. DRO's origin is the map origin.")
+            self.publish_pose((0.0, 0.0, 0.0))
+            return
+        elif self.init_mode_ == "gt":
+            self.get_logger().info(
+                f"init_mode='gt'. Waiting for DRO to compute its origin from the ground truth in {self.gt_data_path_}")
+            try:
+                voxel_map = load_voxel_map(self.map_path_)
+                self.map_seq_ = voxel_map.sequence_id
+                self.map_first_pose_ = voxel_map.poses[0]
+                self.map_gt_ = load_gt(self.gt_data_path_, self.map_seq_)
+            except Exception as e:
+                self.get_logger().error(f"Ground-truth initialization failed: {e}")
+                return
+            self.radar_info_sub_ = self.create_subscription(
+                RadarInfo, "/dre/radar/info", self.on_radar_info, 10
+            )
             return
         elif self.init_mode_ == "auto":
             self.run_auto_init()
@@ -151,7 +198,7 @@ class InitialPoseSelectorNode(Node):
         elif self.init_mode_ != "selector":
             self.get_logger().error(
                 f"init_mode '{self.init_mode_}' is not implemented yet "
-                "(supported: start, selector, auto). Not publishing an initial pose."
+                "(supported: start, selector, gt, auto). Not publishing an initial pose."
             )
             return
 
@@ -163,30 +210,15 @@ class InitialPoseSelectorNode(Node):
 
         # Load map
         self.get_logger().info(f"Loading voxel map: {self.map_path_}")
-        self.res_, self.voxels_, _ = load_voxel_map(self.map_path_)
-        self.get_logger().info(f"Loaded {len(self.voxels_)} voxels, res={self.res_:.3f} m")
+        voxel_map = load_voxel_map(self.map_path_)
+        self.res_ = voxel_map.res
+        self.get_logger().info(f"Loaded {len(voxel_map.voxels)} voxels, res={self.res_:.3f} m")
 
-        # Setup map extent for coordinate conversion
-        # Flip y for correct orientation, matching map_viz_node/loc_viz_node
-        keys = np.asarray(list(self.voxels_.keys()), dtype=np.int32)
-        self.ix_min_ = keys[:, 0].min()
-        self.ix_max_ = keys[:, 0].max()
-        self.iy_min_ = -keys[:, 1].max()
-        self.iy_max_ = -keys[:, 1].min()
-
-        # Create interactive plot
         self.fig_, self.ax_ = plt.subplots(figsize=(10, 10))
         self.fig_.suptitle("Click on map to set initial pose (x, y)\nClose window when done")
 
-        # Rasterize map (y index flipped to match the flipped extent above)
-        vals = np.asarray([self.voxels_.get((x, -y), 0.0) for x in range(self.ix_min_, self.ix_max_ + 1)
-                          for y in range(self.iy_min_, self.iy_max_ + 1)], dtype=np.float32)
-        vals = np.clip(vals, 0.0, 0.6) / 0.3
-        img = vals.reshape((self.ix_max_ - self.ix_min_ + 1, self.iy_max_ - self.iy_min_ + 1))
-
-        extent = [self.ix_min_ * self.res_, (self.ix_max_ + 1) * self.res_,
-                  self.iy_min_ * self.res_, (self.iy_max_ + 1) * self.res_]
-
+        img, extent = rasterize(voxel_map.voxels, self.res_)
+        img = np.nan_to_num(img)
         self.ax_.imshow(img.T, origin="lower", cmap="magma_r", vmin=0.0, vmax=1.0,
                        extent=extent, interpolation="nearest")
         self.ax_.set_xlim(extent[0], extent[1])
@@ -231,35 +263,61 @@ class InitialPoseSelectorNode(Node):
             plt.close(self.fig_)
             self.fig_ = None
 
-    def publish_start_pose(self):
-        """Publish x=0, y=0, theta=0 in the map frame without interactive selection."""
-        self.get_logger().info("init_mode='start'. Publishing x=0, y=0, theta=0 in the map frame.")
-
-        # Convert yaw to quaternion
-        quat = R.from_euler("z", 0.0).as_quat()
-
-        # Publish pose
+    def publish_pose(self, origin):
+        """Publish the map pose (x, y, yaw) of DRO's odometry origin on /initialpose."""
+        quat = R.from_euler("z", origin[2]).as_quat()
         pose_msg = PoseWithCovarianceStamped()
         pose_msg.header.stamp = self.get_clock().now().to_msg()
         pose_msg.header.frame_id = "map"
-
-        pose_msg.pose.pose.position = Point(x=0.0, y=0.0, z=0.0)
+        pose_msg.pose.pose.position = Point(x=float(origin[0]), y=float(origin[1]), z=0.0)
         pose_msg.pose.pose.orientation = Quaternion(x=quat[0], y=quat[1], z=quat[2], w=quat[3])
-
-        # Set covariance
         pose_msg.pose.covariance[0] = 0.25    # x variance
         pose_msg.pose.covariance[7] = 0.25    # y variance
         pose_msg.pose.covariance[35] = 0.1    # theta variance
-
         self.pose_pub_.publish(pose_msg)
-        self.get_logger().info("Start pose published to /initialpose")
+        self.published_ = True
+        self.get_logger().info(
+            f"Published DRO's origin in the map: x={origin[0]:.2f}, y={origin[1]:.2f}, yaw={np.degrees(origin[2]):.2f} deg")
+
+    def on_radar_info(self, msg):
+        """Load the live sequence's ground truth once its ID is known."""
+        if self.sequence_id_ is not None:
+            return
+        self.sequence_id_ = msg.sequence_id
+        self.destroy_subscription(self.radar_info_sub_)
+        try:
+            self.live_gt_ = load_gt(self.gt_data_path_, self.sequence_id_)
+        except Exception as e:
+            self.get_logger().error(f"Ground-truth initialization failed: {e}")
+            self.published_ = True
+
+    def on_dro_pose(self, msg):
+        self.dro_pose_ = (msg.x, msg.y, msg.theta)
+        self.dro_stamp_us_ = msg.header.stamp.sec * 1000000 + msg.header.stamp.nanosec // 1000
+        if self.init_mode_ == "gt" and not self.published_ and self.live_gt_ is not None:
+            try:
+                self.publish_pose(self.gt_origin())
+            except Exception as e:
+                self.get_logger().error(f"Ground-truth initialization failed: {e}")
+                self.published_ = True
+
+    def gt_origin(self):
+        """DRO's origin in the map, from the ground truth of the map's first pose and of DRO's latest pose."""
+        t_map, *map_pose = self.map_first_pose_
+        rel = np.linalg.inv(planar_gt_pose(self.map_gt_, int(t_map))) @ planar_gt_pose(self.live_gt_, self.dro_stamp_us_)
+        vehicle = se2_compose(map_pose, (rel[0, 3], rel[1, 3], np.arctan2(rel[1, 0], rel[0, 0])))
+        self.get_logger().info(
+            f"Ground truth: {self.sequence_id_} at t={self.dro_stamp_us_} is at x={vehicle[0]:.2f}, "
+            f"y={vehicle[1]:.2f}, yaw={np.degrees(vehicle[2]):.2f} deg in the map of {self.map_seq_}")
+        return se2_compose(vehicle, se2_inverse(self.dro_pose_))
 
     def run_auto_init(self):
         """init_mode='auto': render a fake DRO-style local_map image around each mapping-node
         pose in the prior map. This is just the chunking step for now — nothing is fed into
         raplace yet, chunks are written to disk so they can be inspected directly."""
         self.get_logger().info(f"Loading voxel map: {self.map_path_}")
-        self.res_, self.voxels_, poses = load_voxel_map(self.map_path_)
+        voxel_map = load_voxel_map(self.map_path_)
+        self.res_, self.voxels_, poses = voxel_map.res, voxel_dict(voxel_map.voxels), voxel_map.poses
         self.get_logger().info(
             f"Loaded {len(self.voxels_)} voxels, {len(poses)} mapping-node poses, res={self.res_:.3f} m"
         )
@@ -281,7 +339,7 @@ class InitialPoseSelectorNode(Node):
 
         chunk_centers = np.empty((0, 2), dtype=np.float64)
         num_written = 0
-        for pose_id, x, y, yaw, ate in poses:
+        for t, x, y, yaw in poses:
             if chunk_centers.shape[0] > 0:
                 dists = np.hypot(chunk_centers[:, 0] - x, chunk_centers[:, 1] - y)
                 if dists.min() < AUTO_CHUNK_MIN_SPACING_M:
@@ -291,7 +349,7 @@ class InitialPoseSelectorNode(Node):
             chunk = render_local_map_chunk(
                 grid, ix_min, iy_max, self.res_, x, y, AUTO_LOCAL_MAP_RES, AUTO_MAX_LOCAL_MAP_RANGE
             )
-            cv2.imwrite(os.path.join(out_dir, f"{pose_id}.png"), chunk)
+            cv2.imwrite(os.path.join(out_dir, f"{t}.png"), chunk)
 
             stamp = self.get_clock().now().to_msg()
             chunk_msg = self.bridge_.cv2_to_imgmsg(chunk, encoding="mono8")
@@ -321,6 +379,7 @@ class InitialPoseSelectorNode(Node):
             config = yaml.safe_load(f)
         self.map_path_ = config["map_path"]
         self.init_mode_ = config.get("init_mode", "start")
+        self.gt_data_path_ = config.get("gt_data_path", "")
 
     def on_click(self, event):
         """Handle mouse click on the map."""
@@ -332,7 +391,7 @@ class InitialPoseSelectorNode(Node):
 
         if not self.selecting_orientation_:
             # First click: set position (in flipped plot space) and enter orientation selection mode
-            self.get_logger().info(f"Position selected: x={x_world:.2f}, y={-y_world:.2f}")
+            self.get_logger().info("Position selected: x={:.2f}, y={:.2f}".format(*to_display(x_world, y_world)))
             self.get_logger().info("Now drag mouse to set orientation, then click to confirm")
             self.selected_pose_ = (x_world, y_world)
             self.selecting_orientation_ = True
@@ -349,30 +408,13 @@ class InitialPoseSelectorNode(Node):
             dy = y_world - y_plot
             yaw_plot = np.arctan2(dy, dx)
 
-            # Map is displayed y-flipped, so convert back to the true world frame
-            x_pos = x_plot
-            y_pos = -y_plot
-            yaw = -yaw_plot
+            x_pos, y_pos, yaw = to_display(x_plot, y_plot, yaw_plot)
 
             self.get_logger().info(f"Orientation confirmed: yaw={np.degrees(yaw):.1f}°")
 
-            # Convert yaw to quaternion
-            quat = R.from_euler("z", yaw).as_quat()
-
-            # Publish pose
-            pose_msg = PoseWithCovarianceStamped()
-            pose_msg.header.stamp = self.get_clock().now().to_msg()
-            pose_msg.header.frame_id = "map"
-
-            pose_msg.pose.pose.position = Point(x=x_pos, y=y_pos, z=0.0)
-            pose_msg.pose.pose.orientation = Quaternion(x=quat[0], y=quat[1], z=quat[2], w=quat[3])
-
-            # Set covariance (rough estimate for initialization)
-            pose_msg.pose.covariance[0] = 0.25    # x variance
-            pose_msg.pose.covariance[7] = 0.25    # y variance
-            pose_msg.pose.covariance[35] = 0.1    # theta variance
-
-            self.pose_pub_.publish(pose_msg)
+            # The click is the vehicle's current pose; DRO's origin follows from its latest pose
+            dro_pose = self.dro_pose_ if self.dro_pose_ is not None else (0.0, 0.0, 0.0)
+            self.publish_pose(se2_compose((x_pos, y_pos, yaw), se2_inverse(dro_pose)))
 
             # Reset state
             self.selecting_orientation_ = False
@@ -412,8 +454,8 @@ class InitialPoseSelectorNode(Node):
                 head_width=0.2, head_length=0.1, fc="cyan", ec="cyan", alpha=0.7
             )
 
-            # Calculate and display yaw angle (negate to show the true world-frame yaw)
-            yaw = -np.degrees(np.arctan2(dy, dx))
+            # Yaw in the map frame
+            yaw = np.degrees(to_display(dx, dy, np.arctan2(dy, dx))[2])
             self.fig_.suptitle(f"Click on map to set initial pose (x, y)\nDrag to set orientation | Yaw: {yaw:.1f}°")
 
         self.fig_.canvas.draw_idle()

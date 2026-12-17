@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 
 import os
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
 
 import cv2
 import numpy as np
+from numba import njit
 import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
@@ -27,6 +29,13 @@ class RegistrationResult:
     num_matches: int
     reason: str
     viz_image: Optional[np.ndarray]
+
+
+@dataclass
+class ImageFeatures:
+    keypoints: list  # in full-resolution pixel coordinates
+    descriptors: Optional[np.ndarray]
+    shape: tuple  # full-resolution image shape
 
 def poseToxytheta(pose):
     x = pose[0, 3]
@@ -70,6 +79,62 @@ def affineToPoseAndScale(affine_matrix, pix_res, img_shape):
     pose = T_local_map_cv @ pose @ T_cv_local_map
     return pose, scale
 
+
+@njit(cache=True)
+def correlation(target, source_x, source_y, source_values, x, y, theta, res, half_height, half_width, with_grad):
+    """Sum of source * bilinear target over the transformed source points, and its gradient w.r.t. (x, y, theta)."""
+    f = np.float32
+    max_row = target.shape[0] - 1
+    max_col = target.shape[1] - 1
+    c_rot = f(np.cos(f(theta)))
+    s_rot = f(np.sin(f(theta)))
+    x, y, res = f(x), f(y), f(res)
+    d_row_scale = f(-1.0) / res
+    d_col_scale = f(1.0) / res
+    cost, g_x, g_y, g_theta = 0.0, 0.0, 0.0, 0.0
+    for i in range(source_values.shape[0]):
+        x_rot = c_rot * source_x[i] - s_rot * source_y[i]
+        y_rot = s_rot * source_x[i] + c_rot * source_y[i]
+        row = (x_rot + x) / -res + f(half_height)
+        col = (y_rot + y) / res + f(half_width)
+        row0 = int(np.floor(row))
+        col0 = int(np.floor(col))
+        row1 = min(max(row0 + 1, 0), max_row)
+        col1 = min(max(col0 + 1, 0), max_col)
+        row0 = min(max(row0, 0), max_row)
+        col0 = min(max(col0, 0), max_col)
+        row = min(max(row, f(0)), f(max_row))
+        col = min(max(col, f(0)), f(max_col))
+
+        i_a = target[row0, col0]
+        i_b = target[row1, col0]
+        i_c = target[row0, col1]
+        i_d = target[row1, col1]
+        one_minus_col = f(col1) - col
+        local_col = col - f(col0)
+        one_minus_row = f(row1) - row
+        local_row = row - f(row0)
+        value = source_values[i]
+        interp = (one_minus_row * one_minus_col) * i_a + (local_row * one_minus_col) * i_b \
+            + (one_minus_row * local_col) * i_c + (local_row * local_col) * i_d
+        cost += interp * value
+        if with_grad:
+            weighted_d_row = (((i_b - i_a) * one_minus_col + (i_d - i_c) * local_col) * value) * d_row_scale
+            weighted_d_col = (((i_c - i_a) * one_minus_row + (i_d - i_b) * local_row) * value) * d_col_scale
+            g_x += weighted_d_row
+            g_y += weighted_d_col
+            g_theta += weighted_d_col * x_rot - weighted_d_row * y_rot
+    return cost, g_x, g_y, g_theta
+
+
+@njit(cache=True)
+def batchCorrelation(target, source_x, source_y, source_values, xythetas, res, half_height, half_width):
+    costs = np.empty(xythetas.shape[0], dtype=np.float32)
+    for k in range(xythetas.shape[0]):
+        costs[k] = correlation(target, source_x, source_y, source_values, xythetas[k, 0], xythetas[k, 1],
+                               xythetas[k, 2], res, half_height, half_width, False)[0]
+    return costs
+
 class LocalMapRegistrator:
     # Direct registration of the source image in the target image: maximisation of the correlation
     # sum_p source(p) * target(T(p)) w.r.t. the 2D pose (x, y, theta) of the transformation T.
@@ -103,6 +168,11 @@ class LocalMapRegistrator:
             self.source_values = self.source[rows, cols]
             self.source_x = -(rows - self.half_height).float() * self.res
             self.source_y = (cols - self.half_width).float() * self.res
+
+            # On the CPU, the cost is computed in a single pass by a compiled kernel
+            self.use_kernel = self.device.type == "cpu"
+            if self.use_kernel:
+                self.kernel_data = (self.target.numpy(), self.source_x.numpy(), self.source_y.numpy(), self.source_values.numpy())
 
 
     # Rotated source coordinates and their (row, column) coordinates in the target image for the
@@ -151,6 +221,10 @@ class LocalMapRegistrator:
 
     # Cost (sum of the residuals source * interpolated target) and its gradient w.r.t. the pose
     def costAndGradient(self, xytheta):
+        if self.use_kernel:
+            x, y, theta = xytheta.tolist()
+            cost, g_x, g_y, g_theta = correlation(*self.kernel_data, x, y, theta, self.res, self.half_height, self.half_width, True)
+            return torch.tensor(cost, dtype=torch.float32), torch.tensor([g_x, g_y, g_theta], dtype=torch.float32)
         with torch.no_grad():
             x_rot, y_rot, row, col = self.transformSparse_(xytheta)
             interp, d_row, d_col = self.bilinearInterpolationSparse_(self.target, row, col, with_jac=True)
@@ -165,6 +239,9 @@ class LocalMapRegistrator:
 
     # Cost for a batch of poses (K, 3)
     def batchCost(self, xythetas):
+        if self.use_kernel:
+            return torch.from_numpy(batchCorrelation(*self.kernel_data, np.ascontiguousarray(xythetas.numpy()),
+                                                     self.res, self.half_height, self.half_width))
         with torch.no_grad():
             _, _, row, col = self.transformSparse_(xythetas)
             return torch.sum(self.bilinearInterpolationSparse_(self.target, row, col) * self.source_values, dim=-1)
@@ -327,6 +404,9 @@ class RegistrationNode(Node):
             sigma=2.5,
         )
         self.sift_matcher = cv2.BFMatcher()
+        # Features of recent images, as the same candidate image recurs for consecutive queries
+        self.feature_cache = OrderedDict()
+        self.feature_cache_size = 256
         self.bridge = CvBridge()
 
         self.candidate_sub = self.create_subscription(
@@ -366,18 +446,20 @@ class RegistrationNode(Node):
             )
             return
 
-        query_img = cv2.imread(query_path, cv2.IMREAD_GRAYSCALE)
-        candidate_img = cv2.imread(candidate_path, cv2.IMREAD_GRAYSCALE)
-        if query_img is None or candidate_img is None:
+        query_features = self.imageFeatures(query_path)
+        candidate_features = self.imageFeatures(candidate_path)
+        if query_features is None or candidate_features is None:
             self.get_logger().warn(
                 f"Skipping candidate q={msg.query_index} c={msg.candidate_index}: failed to read image files."
             )
             return
 
-        result = self.estimateRelativePose(query_img, candidate_img, float(msg.resolution))
+        result = self.estimateRelativePose(query_features, candidate_features, float(msg.resolution))
 
         if result.valid:
             t1 = time.time()
+            query_img = cv2.imread(query_path, cv2.IMREAD_GRAYSCALE)
+            candidate_img = cv2.imread(candidate_path, cv2.IMREAD_GRAYSCALE)
             result = self.refineRegistration(candidate_img, query_img, float(msg.resolution), result)
             t2 = time.time()
             self.get_logger().info(
@@ -404,32 +486,40 @@ class RegistrationNode(Node):
 
 
 
+    def imageFeatures(self, path: str) -> Optional[ImageFeatures]:
+        """SIFT features of the image downscaled to max_img_size, cached by path."""
+        if path in self.feature_cache:
+            self.feature_cache.move_to_end(path)
+            return self.feature_cache[path]
+        img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return None
+        ratio = 1.0
+        img_small = img
+        if img.shape[0] > self.max_img_size:
+            ratio = img.shape[0] / float(self.max_img_size)
+            img_small = cv2.resize(img, (self.max_img_size, self.max_img_size))
+        keypoints, descriptors = self.sift_extractor.detectAndCompute(img_small, None)
+        if ratio != 1.0:
+            for kp in keypoints:
+                kp.pt = (kp.pt[0] * ratio, kp.pt[1] * ratio)
+        features = ImageFeatures(list(keypoints), descriptors, img.shape)
+        self.feature_cache[path] = features
+        if len(self.feature_cache) > self.feature_cache_size:
+            self.feature_cache.popitem(last=False)
+        return features
+
     def estimateRelativePose(
         self,
-        query_img: np.ndarray,
-        candidate_img: np.ndarray,
+        query: ImageFeatures,
+        candidate: ImageFeatures,
         resolution_m_per_px: float,
     ) -> RegistrationResult:
-        original_shape = query_img.shape
-        ratio = 1.0
-        img2 = query_img.copy()
-        img1 = candidate_img.copy()
-
-        if img2.shape[0] > self.max_img_size:
-            ratio = img2.shape[0] / float(self.max_img_size)
-            img2 = cv2.resize(img2, (self.max_img_size, self.max_img_size))
-            img1 = cv2.resize(img1, (self.max_img_size, self.max_img_size))
-
-        kp_2, des_2 = self.sift_extractor.detectAndCompute(img2, None)
-        kp_1, des_1 = self.sift_extractor.detectAndCompute(img1, None)
+        original_shape = query.shape
+        kp_2, des_2 = query.keypoints, query.descriptors
+        kp_1, des_1 = candidate.keypoints, candidate.descriptors
         if des_2 is None or des_1 is None:
             return RegistrationResult(False, None, 1.0, 0, "missing_descriptors", None)
-
-        if ratio != 1.0:
-            for kp in kp_2:
-                kp.pt = (kp.pt[0] * ratio, kp.pt[1] * ratio)
-            for kp in kp_1:
-                kp.pt = (kp.pt[0] * ratio, kp.pt[1] * ratio)
 
         matches = self.sift_matcher.knnMatch(des_1, des_2, k=2)
 
@@ -468,9 +558,6 @@ class RegistrationNode(Node):
             return RegistrationResult(False, None, scale, len(good_matches), "scale_error", None)
 
 
-        M_viz = M.copy()
-        M_viz[:, -1] = M_viz[:, -1] / ratio
-        img2_warped = cv2.warpAffine(img2, M_viz, (img1.shape[1], img1.shape[0]))
 
         if inliers is not None:
             inlier_ratio = float(np.mean(inliers))

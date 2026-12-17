@@ -1,0 +1,39 @@
+# Offline Dr-BA (ros2 run dre dr_ba [this file] [sequence_id])
+# Relative paths are resolved against this file's folder.
+
+# Inputs and outputs
+meas_path: ../../output/poses  # one folder per sequence, written by DRO/PoGO with save_ba_inputs
+output_path: ../../output/ba  # results go to <output_path>/<seq_id>/
+seq_id: boreas-2024-12-03-12-54
+frame_ranges:
+- [0, -1]
+init_poses: 'pogo'  # 'pogo', 'dro' or 'file'
+init_poses_file: ''  # "t_us x y theta" trajectory, used when init_poses is 'file'
+
+num_threads: 16
+voxel_res: 1.0  # m
+keyframing:
+  max_kf_dist: 5.0  # m
+  max_kf_rot: 30.0  # degrees
+frame_processing:
+  max_dist: 100.0  # m, keyframes only measure voxels within this range
+  adaptive_blur: true # adaptively choose Gaussian blur sigma based on scan content
+  gauss_blur_sigma: 3.0  # pixels
+  max_blur_sigma: 15.0 # max sigma to use for adaptive blur
+  min_int_val_tol: 0.5 # min intensity value to consider a non-zero pixel
+  min_percent_nonzero: 0.3 # Minimum percent of scan pixels above min_int_val_tol to stop blurring scan
+optimization:
+  max_iterations: 30
+  convergence_tol: 1e-2
+  alpha: 2.0  # step size
+  max_cost_increases: 3  # number of times we allow cost to increase before stopping optimization
+  meas_std: 0.1 # intensity units
+  range_factor: 0.0005  # factor to scale range uncertainty to intensity uncertainty
+  use_cumul_thresh: true
+  zero_thresh: 0.2 # max cumul return threshold to consider a measurement as zero return
+  cumul_thresh: 0.9  # threshold to ignore measurements with too high a cumulative return
+  rel_pose_prior:
+    use_pose_prior: false
+    translation_std: 1.0  # m
+    rotation_std: 0.1  # degrees
+  max_memory_gb: 0  # RAM for keyframes and the solve, sets the tile size (0: 80% of available)

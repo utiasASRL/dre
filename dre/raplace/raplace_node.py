@@ -12,12 +12,31 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, HistoryPolicy, DurabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
-from skimage.transform import radon
 import yaml
 import message_filters
 
 from dre.msg import LoopCandidate
 from dre.msg import LocalMapInfo
+
+
+def radon(image: np.ndarray, theta: np.ndarray) -> np.ndarray:
+    """Radon transform of the centred square: rotate about its centre (bilinear, zero fill), sum columns."""
+    image = image.astype(np.float32) / 255.0 if image.dtype == np.uint8 else image.astype(np.float32)
+    # Centred square crop
+    n = min(image.shape)
+    r0 = int(np.ceil((image.shape[0] - n) / 2))
+    c0 = int(np.ceil((image.shape[1] - n) / 2))
+    image = image[r0:r0 + n, c0:c0 + n]
+    center = n // 2
+    out = np.empty((n, len(theta)))
+    for i, angle in enumerate(np.deg2rad(theta)):
+        cos_a, sin_a = np.cos(angle), np.sin(angle)
+        # Maps output pixels to input pixels
+        rotation = np.array([[cos_a, sin_a, -center * (cos_a + sin_a - 1)],
+                             [-sin_a, cos_a, -center * (cos_a - sin_a - 1)]])
+        rotated = cv2.warpAffine(image, rotation, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        out[:, i] = rotated.sum(axis=0, dtype=np.float64)
+    return out
 
 
 @dataclass
@@ -47,6 +66,9 @@ class RaplaceNode(Node):
         self.max_img_size = config["max_img_size"]
         self.min_time_diff = config["min_time_diff"]
         self.max_odom_drift = config["max_odom_drift"]
+        # Minimum distance travelled (along the odometry) between query and candidate.
+        # Rejects "loops" made while the vehicle is stopped or crawling for > min_time_diff.
+        self.min_travel_dist = config.get("min_travel_dist", 0.0)
         self.pix_res = None
         
         self.down_shape = 0.6
@@ -187,8 +209,10 @@ class RaplaceNode(Node):
         if not np.any(time_mask):
             return None
         dists = np.linalg.norm(np.array(self.odome_poses)[:,:2] - odom_pose[:2], axis=1)
-        space_mask = dists < (self.max_odom_drift * (self.cumulated_dists[-1] - np.array(self.cumulated_dists)) + 50.0)
-        valid_mask = np.logical_and(time_mask, space_mask)
+        travelled = self.cumulated_dists[-1] - np.array(self.cumulated_dists)
+        space_mask = dists < (self.max_odom_drift * travelled + 50.0)
+        travel_mask = travelled >= self.min_travel_dist
+        valid_mask = time_mask & space_mask & travel_mask
 
         if not np.any(valid_mask):
             return None

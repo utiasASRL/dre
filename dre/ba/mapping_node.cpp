@@ -89,7 +89,7 @@ public:
         // Same topic dro_node reads sequence_id from; only used to name the
         // output subfolder (see radarInfoCallback), unsubscribed once that's done.
         radar_info_sub_ = create_subscription<dre::msg::RadarInfo>(
-            "/boreas/radar_info", 10,
+            "/dre/radar/info", 10,
             std::bind(&MappingNode::radarInfoCallback, this, std::placeholders::_1),
             sub_opts);
 
@@ -222,6 +222,7 @@ private:
         output_path_ = (fs::path(output_root_) / sequence_id).string();
         fs::create_directories(output_path_);
         map_file_path_ = (fs::path(output_path_) / "voxel_map.bin").string();
+        voxel_map_->set_sequence_id(sequence_id);
 
         // Keyframe local maps are persisted here (same layout and stamp-based
         // naming as DRO's offline save_local_maps output) so LocalMapScan can
@@ -586,9 +587,9 @@ private:
                 p.timestamp_us,
                 p.scan_id,
                 p.resolution,
+                max_dist_,
                 opt_opts_,
                 p.scan_pose,
-                p.scan_pose,  // no separate groundtruth pose available online
                 img_path,
                 cumul_img_path);
             new_scans.emplace_back(scan, p.arrival);
@@ -682,12 +683,16 @@ private:
         // call, including re-allocations, so replace the list wholesale)
         {
             const auto scan_ids = scan_manager_.get_all_scan_ids();
+            std::vector<int64_t> timestamps;
             std::vector<lgmath::se2::Transformation> poses;
+            timestamps.reserve(scan_ids.size());
             poses.reserve(scan_ids.size());
             for (int scan_id : scan_ids) {
-                poses.push_back(scan_manager_.get_scan(scan_id)->pose2d());
+                auto scan = scan_manager_.get_scan(scan_id);
+                timestamps.push_back(scan->timestamp());
+                poses.push_back(scan->pose2d());
             }
-            voxel_map_->set_poses(scan_ids, poses);
+            voxel_map_->set_poses(timestamps, poses);
         }
 
         changed_since_save_ = true;
@@ -738,7 +743,7 @@ private:
             return;
         }
 
-        voxel_map_->save_to_file(map_file_path_, scan_manager_);
+        voxel_map_->save_to_file(map_file_path_);
         double save_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count();
         last_save_ = std::chrono::steady_clock::now();
         changed_since_save_ = false;

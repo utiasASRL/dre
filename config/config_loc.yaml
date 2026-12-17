@@ -1,6 +1,5 @@
-# map_path: path to the voxel_map.bin produced by dr_map / dr_ba
+# map_path: voxel_map.bin from dr_ba (output/ba/<seq>/) or mapping_node (output/maps/<seq>/)
 map_path: /home/asrl/ros2_ws/src/dre/output/maps/boreas-2025-02-22-12-18/voxel_map.bin
-# map_path: /home/asrl/ros2_ws/install/dre/share/dre/output/boreas-live/voxel_map.bin
 
 # Localization visualization parameters
 loc_viz:
@@ -18,24 +17,35 @@ num_triangles: 10
 # num_threads: number of threads for parallel processing (OpenMP)
 num_threads: 12
 
-# init_mode: how initial_pose_selector obtains loc_node's starting pose in the map frame.
-#   start    - use x=0, y=0, theta=0 directly, no interaction
-#   selector - open the interactive matplotlib map-click selector
+# init_mode: how initial_pose_selector obtains the map pose of DRO's odometry origin,
+# which seeds loc_node's first frame.
+#   start    - DRO's origin is the map origin (the run starts where the map's run started)
+#   selector - click the vehicle's current pose on the map
+#   gt       - from the ground truth of the map's and the live sequence (needs gt_data_path)
 #   auto     - automatic initialization via raplace/registration (not implemented yet)
-init_mode: selector
+init_mode: gt
+gt_data_path: /home/dl/Documents/phd/data/boreas  # folder holding the sequences, for init_mode gt
 
+# Fixed, wider blur (gauss_blur_sigma * scale) for the first frames, while the initial pose may be far off
+init_blur:
+  frames: 0
+  scale: 3.0
+
+# Same keys as config/ba/ba_config.yaml; blur and noise model should match the map's
 frame_processing:
-  max_dist: 80.0           # radius (m) around current pose to query map voxels
-  gauss_blur_sigma: 3.0    # Gaussian blur kernel sigma (pixels) applied to incoming scan
-  gauss_blur_ksize: 9     # Gaussian blur kernel size (must be odd); formula: (int(ceil(3 * sigma)) | 1)
-  adaptive_blur: false     # if true, sigma grows until min_percent_nonzero is met
-  min_int_val_tol: 0.5     # pixel threshold for counting a pixel as non-zero
-  min_percent_nonzero: 0.3 # target non-zero fraction when adaptive_blur is enabled
-  max_blur_sigma: 15.0     # upper bound on sigma for adaptive blur
+  max_dist: 100.0  # m, radius around the pose to query map voxels
+  adaptive_blur: false  # adaptively choose Gaussian blur sigma based on scan content
+  gauss_blur_sigma: 3.0  # pixels
+  max_blur_sigma: 15.0  # max sigma to use for adaptive blur
+  min_int_val_tol: 0.5  # min intensity value to consider a non-zero pixel
+  min_percent_nonzero: 0.3  # minimum percent of scan pixels above min_int_val_tol to stop blurring
 
 optimization:
-  max_iterations: 8
+  max_iterations: 15
   convergence_tol: 1.0e-3
-  alpha: 1.0          # Gauss-Newton step size
-  meas_std: 1.0       # intensity measurement noise std-dev (normalised [0,1] scale)
-  range_factor: 0.0   # adds range-dependent intensity uncertainty
+  alpha: 1.0  # Gauss-Newton step size
+  meas_std: 0.1  # intensity units
+  range_factor: 0.0005  # factor to scale range uncertainty to intensity uncertainty
+  use_cumul_thresh: true  # gate measurements with DRO's cumulative returns
+  zero_thresh: 0.2  # max cumul return threshold to consider a measurement as zero return
+  cumul_thresh: 0.9  # threshold to ignore measurements with too high a cumulative return

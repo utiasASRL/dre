@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <opencv2/opencv.hpp>
 #include <iostream>
+#include <fstream>
 #include <lgmath/so2/Rotation.hpp>
 
 namespace ba {
@@ -82,7 +83,15 @@ void VoxelMap::init_voxel(Index idx) {
     }
 }
 
-void VoxelMap::init_map(const lgmath::se3::Transformation& pose, double max_dist, int pose_id) {
+void VoxelMap::set_poses(const std::vector<int64_t>& timestamps, const std::vector<lgmath::se2::Transformation>& poses) {
+    if (timestamps.size() != poses.size()) {
+        throw std::invalid_argument("VoxelMap::set_poses: number of timestamps and poses differ");
+    }
+    pose_timestamps_ = timestamps;
+    poses_ = poses;
+}
+
+void VoxelMap::init_map(const lgmath::se3::Transformation& pose, double max_dist, int64_t timestamp) {
     const Eigen::Matrix<double, 4, 4> pose_mat = pose.matrix();
 	const double x_center = pose_mat(0, 3);
 	const double y_center = pose_mat(1, 3);
@@ -99,11 +108,11 @@ void VoxelMap::init_map(const lgmath::se3::Transformation& pose, double max_dist
 	}
     // Store pose
     poses_.push_back(pose.toSE2());
-    pose_ids_.push_back(pose_id);
+    pose_timestamps_.push_back(timestamp);
 }
 
-void VoxelMap::init_map(const lgmath::se2::Transformation& pose, double max_dist, int pose_id) {
-    init_map(pose.toSE3(), max_dist, pose_id);
+void VoxelMap::init_map(const lgmath::se2::Transformation& pose, double max_dist, int64_t timestamp) {
+    init_map(pose.toSE3(), max_dist, timestamp);
 }
 
 std::vector<VoxelMap::Index> VoxelMap::get_voxels_in_range(const lgmath::se2::Transformation& pose, double max_dist) const {
@@ -127,34 +136,15 @@ std::vector<VoxelMap::Index> VoxelMap::get_voxels_in_range(const lgmath::se2::Tr
     return indices;
 }
 
-std::vector<VoxelMap::Index> VoxelMap::get_sorted_keys_downsampled(double downsample_factor) const {
-    if (voxels_.empty()) return {};
-    if (downsample_factor > 1.0 || downsample_factor <= 0.0) {
-        throw std::invalid_argument("Downsample factor must be in (0, 1]");
-    }
-
+std::vector<VoxelMap::Index> VoxelMap::get_sorted_keys() const {
     std::vector<Index> keys;
     keys.reserve(voxels_.size());
-
-    // Collect and sort all keys
     for (const auto& kv : voxels_) keys.push_back(kv.first);
     std::sort(keys.begin(), keys.end());
-
-    // No downsample
-    if (downsample_factor >= 1.0) return keys;
-
-    std::vector<Index> downsampled_keys;
-    downsampled_keys.reserve(static_cast<std::size_t>(std::ceil(keys.size() * downsample_factor)));
-
-    const std::size_t step = static_cast<std::size_t>(
-        std::max<double>(1.0, std::round(1.0 / downsample_factor)));
-    for (std::size_t i = 0; i < keys.size(); i += step) {
-        downsampled_keys.push_back(keys[i]);
-    }
-    return downsampled_keys;
+    return keys;
 }
 
-void VoxelMap::visualize(double downsample_factor) const {
+void VoxelMap::visualize() const {
     if (voxels_.empty()) return;
 
     // Find bounds of the indices
@@ -196,83 +186,39 @@ void VoxelMap::visualize(double downsample_factor) const {
     cv::destroyAllWindows();
 }
 
-void VoxelMap::save_to_file(const std::string& filepath, ScanManager& scan_manager) const {
+void VoxelMap::save_to_file(const std::string& filepath) const {
     std::ofstream ofs(filepath, std::ios::binary);
     if (!ofs) {
         throw std::runtime_error("Failed to open file for writing: " + filepath);
     }
-    // Pre-compute ATE per scan
-    scan_manager.compute_ate();
+    auto write = [&ofs](const auto& value) {
+        ofs.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    };
 
-    // Write metadata
-    ofs.write(reinterpret_cast<const char*>(&res_), sizeof(res_));
-    uint32_t num_poses = static_cast<uint32_t>(poses_.size());
-    ofs.write(reinterpret_cast<const char*>(&num_poses), sizeof(num_poses));
-    uint32_t num_voxels = static_cast<uint32_t>(voxels_.size());
-    ofs.write(reinterpret_cast<const char*>(&num_voxels), sizeof(num_voxels));
-    // Write poses, pose ids, and ate (for evaluating map quality)
+    uint32_t seq_len = static_cast<uint32_t>(sequence_id_.size());
+    write(seq_len);
+    ofs.write(sequence_id_.data(), seq_len);
+
+    write(res_);
+    write(static_cast<uint32_t>(poses_.size()));
+    write(static_cast<uint32_t>(voxels_.size()));
+
     for (size_t i = 0; i < poses_.size(); ++i) {
-        int32_t pose_id = pose_ids_[i];
-        ofs.write(reinterpret_cast<const char*>(&pose_id), sizeof(pose_id));
-        const auto& pose = poses_[i];
-        double x = pose.r_ab_inb()(0);
-        double y = pose.r_ab_inb()(1);
-        double yaw = pose.vec()(2);
-        ofs.write(reinterpret_cast<const char*>(&x), sizeof(x));
-        ofs.write(reinterpret_cast<const char*>(&y), sizeof(y));
-        ofs.write(reinterpret_cast<const char*>(&yaw), sizeof(yaw));
-        // Get ATE
-        auto scan = scan_manager.get_scan(pose_id);
-        double ate = scan->get_ate_error();
-        // Zero out ate less than 1e-6 to avoid numerical issues
-        if (std::abs(ate) < 1e-6) ate = 0.0;
-        ofs.write(reinterpret_cast<const char*>(&ate), sizeof(ate));
+        write(pose_timestamps_[i]);
+        write(static_cast<double>(poses_[i].r_ab_inb()(0)));
+        write(static_cast<double>(poses_[i].r_ab_inb()(1)));
+        write(static_cast<double>(poses_[i].vec()(2)));
     }
 
-    // Write voxel data
     for (const auto& kv : voxels_) {
-        int32_t x = kv.first.first;
-        int32_t y = kv.first.second;
-        double intensity = kv.second;
-        ofs.write(reinterpret_cast<const char*>(&x), sizeof(x));
-        ofs.write(reinterpret_cast<const char*>(&y), sizeof(y));
-        ofs.write(reinterpret_cast<const char*>(&intensity), sizeof(intensity));
+        write(kv.first.first);
+        write(kv.first.second);
+        write(kv.second);
     }
 
-    ofs.close();
-}
-
-void VoxelMap::load_poses_from_file(const std::string& filepath) {
-    std::ifstream ifs(filepath, std::ios::binary);
-    if (!ifs) {
-        throw std::runtime_error("Failed to open file for reading: " + filepath);
+    if (!ofs) {
+        throw std::runtime_error("Failed to write voxel map: " + filepath);
     }
-    clear_pose_data();
-    // Read metadata
-    ifs.read(reinterpret_cast<char*>(&res_), sizeof(res_));
-    uint32_t num_poses = 0;
-    ifs.read(reinterpret_cast<char*>(&num_poses), sizeof(num_poses));
-    // Skip voxel count
-    uint32_t num_voxels = 0;
-    ifs.read(reinterpret_cast<char*>(&num_voxels), sizeof(num_voxels));
-    // Read poses
-    for (uint32_t i = 0; i < num_poses; ++i) {
-        int pose_id;
-        ifs.read(reinterpret_cast<char*>(&pose_id), sizeof(pose_id));
-        pose_ids_.push_back(pose_id);
-        double x, y, yaw;
-        ifs.read(reinterpret_cast<char*>(&x), sizeof(x));
-        ifs.read(reinterpret_cast<char*>(&y), sizeof(y));
-        ifs.read(reinterpret_cast<char*>(&yaw), sizeof(yaw));
-        lgmath::so2::Rotation C(yaw);
-        Eigen::Vector2d r;
-        r << x, y;
-        lgmath::se2::Transformation pose(C.matrix(), -C.matrix().transpose() * r);
-        poses_.push_back(pose);
-        double ate;
-        ifs.read(reinterpret_cast<char*>(&ate), sizeof(ate));
-    }
-    ifs.close();
 }
 
 void VoxelMap::load_from_file(const std::string& filepath) {
@@ -280,43 +226,56 @@ void VoxelMap::load_from_file(const std::string& filepath) {
     if (!ifs) {
         throw std::runtime_error("Failed to open file for reading: " + filepath);
     }
-    // Read metadata
-    ifs.read(reinterpret_cast<char*>(&res_), sizeof(res_));
+    auto read = [&ifs, &filepath](auto& value) {
+        if (!ifs.read(reinterpret_cast<char*>(&value), sizeof(value))) {
+            throw std::runtime_error("Truncated voxel map file: " + filepath);
+        }
+    };
+
+    uint32_t seq_len = 0;
+    read(seq_len);
+    sequence_id_.assign(seq_len, '\0');
+    if (!ifs.read(sequence_id_.data(), seq_len)) {
+        throw std::runtime_error("Truncated voxel map file: " + filepath);
+    }
+
     uint32_t num_poses = 0;
-    ifs.read(reinterpret_cast<char*>(&num_poses), sizeof(num_poses));
     uint32_t num_voxels = 0;
-    ifs.read(reinterpret_cast<char*>(&num_voxels), sizeof(num_voxels));
-    // Read poses
-    poses_.clear();
+    read(res_);
+    read(num_poses);
+    read(num_voxels);
+
+    clear_pose_data();
+    pose_timestamps_.reserve(num_poses);
+    poses_.reserve(num_poses);
     for (uint32_t i = 0; i < num_poses; ++i) {
-        int pose_id;
-        ifs.read(reinterpret_cast<char*>(&pose_id), sizeof(pose_id));
-        pose_ids_.push_back(pose_id);
+        int64_t timestamp;
         double x, y, yaw;
-        ifs.read(reinterpret_cast<char*>(&x), sizeof(x));
-        ifs.read(reinterpret_cast<char*>(&y), sizeof(y));
-        ifs.read(reinterpret_cast<char*>(&yaw), sizeof(yaw));
+        read(timestamp);
+        read(x);
+        read(y);
+        read(yaw);
         lgmath::so2::Rotation C(yaw);
         Eigen::Vector2d r;
         r << x, y;
-        lgmath::se2::Transformation pose(C.matrix(), -C.matrix().transpose() * r);
-        poses_.push_back(pose);
-        double ate;
-        ifs.read(reinterpret_cast<char*>(&ate), sizeof(ate));
+        const Eigen::Matrix2d C_mat = C.matrix();
+        const Eigen::Vector2d r_ba_ina = -C_mat.transpose() * r;
+        pose_timestamps_.push_back(timestamp);
+        poses_.emplace_back(C_mat, r_ba_ina);
     }
-    std::cout << "Loaded " << num_poses << " poses from file: " << filepath << std::endl;
-    // Read voxel data
+
     voxels_.clear();
-    std::cout << "Loading " << num_voxels << " voxels from file: " << filepath << std::endl;
+    voxels_.reserve(num_voxels);
     for (uint32_t i = 0; i < num_voxels; ++i) {
         int32_t x, y;
         double intensity;
-        ifs.read(reinterpret_cast<char*>(&x), sizeof(x));
-        ifs.read(reinterpret_cast<char*>(&y), sizeof(y));
-        ifs.read(reinterpret_cast<char*>(&intensity), sizeof(intensity));
+        read(x);
+        read(y);
+        read(intensity);
         voxels_[{x, y}] = intensity;
     }
-    ifs.close();
+    std::cout << "Loaded voxel map of sequence '" << sequence_id_ << "' with " << num_poses
+              << " poses and " << num_voxels << " voxels from: " << filepath << std::endl;
 }
 
 bool VoxelMap::contains(Index idx) const { return voxels_.find(idx) != voxels_.end(); }

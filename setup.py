@@ -23,7 +23,8 @@ setup(
     license="Apache-2.0",
     entry_points={
         "console_scripts": [
-            "boreas_player = dre.boreas_player:main",
+            "dataset_player = dre.dataset_player:main",
+            "boreas_player = dre.dataset_player:main",
             "dro_node = dre.dro.dro_node:main",
             "raplace_node = dre.raplace.raplace_node:main",
             "registration_node = dre.raplace.registration_node:main",

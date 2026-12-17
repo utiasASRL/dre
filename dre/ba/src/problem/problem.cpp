@@ -1,4 +1,5 @@
 #include <ba/problem/problem.hpp>
+#include <ba/scans/local_map_scan.hpp>
 #include <iostream>
 #include <opencv2/opencv.hpp>
 #include <sstream>
@@ -12,32 +13,15 @@ void Problem::preload_images() {
     }
     std::cout << "Preloading images for sequence: " << seq_id_ << std::endl;
 
-    FrameProcessingOptions proc_opts;
-    bool use_cumul_thresh = false;
-    if (type_ == "ba") {
-        proc_opts = opts_.ba_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.ba_opts.optimization_opts.use_cumul_thresh;
-    } else if (type_ == "map") {
-        proc_opts = opts_.map_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.map_opts.optimization_opts.use_cumul_thresh;
-    } else if (type_ == "loc") {
-        proc_opts = opts_.loc_opts.frame_processing_opts;
-        use_cumul_thresh = opts_.loc_opts.optimization_opts.use_cumul_thresh;
-    } else {
-        throw std::invalid_argument("Unknown problem type: " + type_);
-    }
+    const FrameProcessingOptions& proc_opts = opts_.ba_opts.frame_processing_opts;
+    const bool use_cumul_thresh = opts_.ba_opts.optimization_opts.use_cumul_thresh;
 
     // Set up temporary folder for Gaussian-blurred images to be stored
     fs::path temp_dir = opts_.meas_path / seq_id_ / "blurred";
     fs::create_directories(temp_dir);
 
-    // TODO: Add support for more than just local_maps
-    if (proc_opts.input_type != "scans" && proc_opts.input_type != "local_maps") {
-        throw std::invalid_argument("Input type " + proc_opts.input_type + " not supported yet.");
-    }
-
     // Load in images
-    fs::path all_img_dir = opts_.meas_path / seq_id_ / proc_opts.input_type;
+    fs::path all_img_dir = opts_.meas_path / seq_id_ / "local_maps";
     // Sort files in directory
     std::vector<fs::path> files;
     for (const auto& entry : fs::directory_iterator(all_img_dir)) {
@@ -67,7 +51,6 @@ void Problem::preload_images() {
     scan_manager_.set_ref_timestamp(ref_timestamp);
 
     // Loop through all images
-    double eps = proc_opts.min_int_val_tol;    
     double min_percent_nonzero = proc_opts.min_percent_nonzero;
 
     // Create temporary scan path
@@ -84,7 +67,7 @@ void Problem::preload_images() {
     std::string s_max_blur_sigma = oss.str(); // "15.00"
     std::replace(s_max_blur_sigma.begin(), s_max_blur_sigma.end(), '.', '_'); // "15_00"
 
-    fs::path temp_img_dir = temp_dir / proc_opts.input_type;
+    fs::path temp_img_dir = temp_dir / "local_maps";
     fs::path temp_folder;
     if (!proc_opts.adaptive_blur) {
         temp_folder = std::to_string(static_cast<int>(std::round(proc_opts.gauss_blur_sigma)));
@@ -110,51 +93,11 @@ void Problem::preload_images() {
         if (!fs::exists(temp_img_path)) {
             // Only process if the temp image does not already exist
             cv::Mat img = cv::imread(img_path.string(), cv::IMREAD_GRAYSCALE);
-            img.convertTo(img, CV_32F, 1.0 / 255.0);
-
             if (img.empty()) {
                 throw std::runtime_error("Failed to load image: " + img_path.string());
             }
-
-            // Do smart selection of Gaussian sigma to ensure minimum percentage of non-zero pixels
-            cv::Mat temp_img;
-            double percent_nonzero = 0.0;
-            double sigma = 3.0;
-            if (!proc_opts.adaptive_blur) {
-                sigma = proc_opts.gauss_blur_sigma;
-            }
-            while (percent_nonzero < min_percent_nonzero) {
-                int ksize = (int(std::ceil(6 * sigma)) | 1);
-                cv::GaussianBlur(img, temp_img, cv::Size(ksize, ksize), sigma);
-
-                // Re-normalize after blur
-                double min_val, max_val;
-                cv::minMaxLoc(temp_img, &min_val, &max_val);
-                temp_img = (temp_img - min_val) / (max_val - min_val);
-
-                // Recompute percentage of non-zero pixels
-                percent_nonzero = 100.0 * cv::countNonZero(temp_img > eps) / (temp_img.rows * temp_img.cols);
-
-                if (!proc_opts.adaptive_blur || sigma > proc_opts.max_blur_sigma) {
-                    // If not adaptive blur, just do one iteration
-                    break;
-                }
-
-                // Increase sigma for next attempt
-                sigma += 2.0;
-            }
-            img = temp_img;
-
-            // std::cout << "Final sigma: " << sigma - 2.0 << ", percent non-zero: " << percent_nonzero << "%" << std::endl;
-
-            // Clip to [0, 1] (should already be in this range, but just to be safe)
-            cv::threshold(img, img, 0.0, 0.0, cv::THRESH_TOZERO);
-            cv::threshold(img, img, 1.0, 1.0, cv::THRESH_TRUNC);
-
-            // Convert back to 8-bit for saving
-            img.convertTo(img, CV_8U, 255.0);
             // Save blurred image to temp directory for easy loading
-            cv::imwrite(temp_img_path, img);
+            cv::imwrite(temp_img_path, LocalMapScan::blur(img, proc_opts));
         }
 
         // Store path

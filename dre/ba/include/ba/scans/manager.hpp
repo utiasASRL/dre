@@ -6,6 +6,8 @@
 #include <ba/scans/scan.hpp>
 #include <ba/scans/local_map_scan.hpp>
 #include <ankerl/unordered_dense.h>
+#include <chrono>
+#include <exception>
 #include <iostream>
 #include <queue>
 
@@ -22,12 +24,13 @@ public:
         }
     }
 
-    void set_max_loaded_scans(int max_loaded_scans) {
-        if (max_loaded_scans >= 1) {
-            max_loaded_scans_ = static_cast<size_t>(max_loaded_scans);
-        } else {
+    std::size_t max_loaded_scans() const { return max_loaded_scans_; }
+
+    void set_max_loaded_scans(std::size_t max_loaded_scans) {
+        if (max_loaded_scans < 1) {
             throw std::invalid_argument("max_loaded_scans must be >= 1");
         }
+        max_loaded_scans_ = max_loaded_scans;
     }
 
     void add_scan(std::shared_ptr<Scan> scan) {
@@ -83,11 +86,12 @@ public:
         }
         // Ensure we do not exceed max_loaded_scans_
         if (load_scan_ids.size() > max_loaded_scans_) {
-            throw std::runtime_error("ScanManager: Trying to load " + std::to_string(scans_.size()) + 
+            throw std::runtime_error("ScanManager: Trying to load " + std::to_string(load_scan_ids.size()) + 
                                         " scans with max_loaded_scans set to " + std::to_string(max_loaded_scans_));
         }
 
-        // Load scans, unloading old scans if necessary
+        // Make room for the missing scans, then read them in parallel
+        std::vector<std::shared_ptr<Scan>> to_load;
         for (int scan_id : load_scan_ids) {
             auto scan = scans_.at(scan_id);
             if (scan->data_loaded()) {
@@ -110,10 +114,29 @@ public:
                     }
                 }
             }
-            scan->load_data();
+            to_load.push_back(scan);
             loaded_scan_queue_.push(scan_id);
         }
+
+        const auto start = std::chrono::steady_clock::now();
+        std::exception_ptr error;
+        #pragma omp parallel for schedule(dynamic)
+        for (std::size_t i = 0; i < to_load.size(); ++i) {
+            try {
+                to_load[i]->load_data();
+            } catch (...) {
+                #pragma omp critical
+                if (!error) error = std::current_exception();
+            }
+        }
+        if (error) std::rethrow_exception(error);
+        load_seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        num_loads_ += to_load.size();
     }
+
+    // Time spent reading scans, and how many were read
+    double load_seconds() const { return load_seconds_; }
+    std::size_t num_loads() const { return num_loads_; }
 
     void unload_all_data() {
         while (!loaded_scan_queue_.empty()) {
@@ -141,106 +164,6 @@ public:
         }
     }
 
-    // Compute RMSE of all scan poses compared to groundtruth (SE2: x, y, yaw)
-    Eigen::Matrix<double, 3, 1> compute_pose_rmse() const {
-        if (scans_.empty()) {
-            return Eigen::Matrix<double, 3, 1>::Zero();
-        }
-        Eigen::Matrix<double, 3, 1> rmse = Eigen::Matrix<double, 3, 1>::Zero();
-        for (const auto& kv : scans_) {
-            if (kv.second->is_fixed()) {
-                continue;
-            }
-            Eigen::Matrix<double, 6, 1> err = kv.second->pose_error();
-            rmse(0) += err(0) * err(0); // x
-            rmse(1) += err(1) * err(1); // y
-            rmse(2) += err(5) * err(5); // yaw
-        }
-        rmse /= static_cast<double>(num_active_scans());
-        rmse = rmse.cwiseSqrt();
-        rmse(2) *= (180.0 / M_PI); // convert yaw to degrees
-        return rmse;
-    }
-
-    double compute_epe() const {
-        if (scans_.empty()) {
-            return 0.0;
-        }
-        // Get first and last scan poses
-        auto first_scan = scans_.at(idx_to_id_.front());
-        auto last_scan = scans_.at(idx_to_id_.back());
-        auto T_0 = first_scan->pose();
-        auto T_N = last_scan->pose();
-        auto T_gt_0 = first_scan->gt_pose();
-        auto T_gt_N = last_scan->gt_pose();
-        
-        // Compute EPE
-        auto T_est_epe = T_gt_0.inverse() * T_gt_N;
-        auto T_gt_epe = T_0.inverse() * T_N;
-        auto T_epe_err = T_est_epe.inverse() * T_gt_epe;
-        double epe = T_epe_err.r_ab_inb().head<2>().norm();
-        return epe;
-    }
-
-    double compute_ate() const {
-        if (scans_.empty()) {
-            return 0.0;
-        }
-        // Load in array of xy positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_positions(2, num_scans());
-        Eigen::Matrix<double, 2, Eigen::Dynamic> gt_positions(2, num_scans());
-        int idx = 0;
-        for (const auto& kv : scans_) {
-            lgmath::se2::Transformation T_est = kv.second->pose2d();
-            lgmath::se2::Transformation T_gt = kv.second->gt_pose2d();
-            est_positions(0, idx) = T_est.r_ab_inb()(0);
-            est_positions(1, idx) = T_est.r_ab_inb()(1);
-            gt_positions(0, idx) = T_gt.r_ab_inb()(0);
-            gt_positions(1, idx) = T_gt.r_ab_inb()(1);
-            idx++;
-        }
-
-        // Get centroids
-        Eigen::Vector2d est_centroid = est_positions.rowwise().mean();
-        Eigen::Vector2d gt_centroid = gt_positions.rowwise().mean();
-
-        // Center the positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_centered = est_positions.colwise() - est_centroid;
-        Eigen::Matrix<double, 2, Eigen::Dynamic> gt_centered = gt_positions.colwise() - gt_centroid;
-
-        // Compute covariance matrix
-        Eigen::Matrix2d H = gt_centered * est_centered.transpose();
-
-        // SVD
-        Eigen::JacobiSVD<Eigen::Matrix2d> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
-        Eigen::Matrix2d R = svd.matrixV() * svd.matrixU().transpose();
-
-        // Correct for reflection
-        if (R.determinant() < 0) {
-            Eigen::Matrix2d V = svd.matrixV();
-            V.col(1) *= -1;
-            R = V * svd.matrixU().transpose();
-        }
-
-        // Compute translation
-        Eigen::Vector2d t = est_centroid - R * gt_centroid;
-
-        // Apply transformation to estimated positions
-        Eigen::Matrix<double, 2, Eigen::Dynamic> est_aligned = (R * gt_positions).colwise() + t;
-
-        // Compute ATE
-        double ate = 0.0;
-        for (int i = 0; i < num_scans(); ++i) {
-            double ate_contribution = (est_aligned.col(i) - gt_positions.col(i)).squaredNorm();
-            int pose_id = idx_to_id_.at(i);
-            scans_.at(pose_id)->set_ate_error(std::sqrt(ate_contribution));
-            ate += (est_aligned.col(i) - est_positions.col(i)).squaredNorm();
-        }
-        ate = std::sqrt(ate / static_cast<double>(num_scans()));
-
-        return ate;
-    }
-
     ScanManager deep_copy() const {
         ScanManager copy;
         for (const auto& scan_id : idx_to_id_) {
@@ -258,6 +181,8 @@ private:
     std::queue<int> loaded_scan_queue_;
     size_t max_loaded_scans_ = 0; // 0 means no limit
     int64_t ref_timestamp_ = 0; // The timestamp of the first scan in the sequence, even if its not added
+    double load_seconds_ = 0.0;
+    std::size_t num_loads_ = 0;
 };
 
 

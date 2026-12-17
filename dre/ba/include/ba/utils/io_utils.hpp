@@ -9,24 +9,18 @@
 
 namespace ba {
 
-    Eigen::Matrix3d toRoll(const double &r);
-    Eigen::Matrix3d toPitch(const double &p);
-    Eigen::Matrix3d toYaw(const double &y);
-    Eigen::Matrix3d rpy2rot(const double &r, const double &p, const double &y);
-    double roundToPi(double value);
+    // Load a planar trajectory file with "t_us x y theta" rows (space separated).
+    // Lines that do not start with a number (e.g. a header) are skipped. Time in seconds.
+    void load_poses_and_times(const std::filesystem::path &file, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times);
 
-    Eigen::Matrix4d load_T_radar_applanix(const std::filesystem::path &path);
+    // PoGO trajectory of a sequence output folder (pose_graph_traj.txt)
+    std::filesystem::path pogo_traj_file(const std::filesystem::path &seq_path);
 
-    // Load groundtruth poses and timestamps from gps_post_process.csv file. Time in seconds.
-    // If no Boreas groundtruth exists at the path but pogo output does, the pogo
-    // trajectory is loaded as the reference instead (for live data without groundtruth).
-    void load_groundtruth_poses_and_times(const std::filesystem::path &path, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times);
+    // DRO trajectory at the local map timestamps of a sequence output folder (odometry_2d/<seq>.txt)
+    std::filesystem::path dro_traj_file(const std::filesystem::path &seq_path);
 
-    // Load pogo poses and timestamps from pogo output pose file. Time in seconds.
-    void load_pogo_poses_and_times(const std::filesystem::path &path, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times);
-
-    // Load DRO poses and timestamps from dro output pose file. Time in seconds.
-    void load_dro_poses_and_times(const std::filesystem::path &path, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times);
+    // Resolution (m/px) of the local maps, from the dro_config.yaml DRO saved in a sequence output folder
+    double load_local_map_res(const std::filesystem::path &seq_path);
 
     // Get interpolated pose at query time using linear interpolation for translation and SLERP for rotation
     lgmath::se3::Transformation get_interpolated_pose(
@@ -38,6 +32,4 @@ namespace ba {
     void save_img_bin(const std::filesystem::path &filepath, const cv::Mat &img);
     cv::Mat load_img_bin(const std::filesystem::path &filepath);
 
-    // Utility to save Eigen matrix in binary format
-    void saveBinary(const Eigen::MatrixXd& M, const std::string& path);
 }

@@ -1,3 +1,4 @@
+#include <array>
 #include <optional>
 #include <ba/scans/local_map_scan.hpp>
 #include <lgmath/se2/Operations.hpp>
@@ -5,8 +6,32 @@
 
 namespace ba {
 
+namespace {
+// 8-bit to [0, 1], computed by OpenCV so values match a float conversion exactly
+const std::array<float, 256>& u8_to_float() {
+    static const std::array<float, 256> lut = [] {
+        cv::Mat in(1, 256, CV_8U);
+        for (int i = 0; i < 256; ++i) in.at<uint8_t>(0, i) = static_cast<uint8_t>(i);
+        cv::Mat out;
+        in.convertTo(out, CV_32F, 1.0 / 255.0);
+        std::array<float, 256> values;
+        for (int i = 0; i < 256; ++i) values[i] = out.at<float>(0, i);
+        return values;
+    }();
+    return lut;
+}
+}  // namespace
+
+float LocalMapScan::local_map_at(int row, int col) const {
+    return local_map_u8_.size() != 0 ? u8_to_float()[local_map_u8_(row, col)] : local_map_(row, col);
+}
+
+float LocalMapScan::cumul_at(int row, int col) const {
+    return cumul_u8_.size() != 0 ? u8_to_float()[cumul_u8_(row, col)] : cumul_img_(row, col);
+}
+
 std::optional<Scan::Measurement> LocalMapScan::interpolate(double x, double y) const {
-    if (local_map_.size() == 0) {
+    if (!data_loaded()) {
         throw std::runtime_error("Local map data not loaded for scan ID: " + std::to_string(id()));
     }
     // Check coverage first
@@ -25,10 +50,10 @@ std::optional<Scan::Measurement> LocalMapScan::interpolate(double x, double y) c
     int b = root_px.second;
 
     // Check value of cumulative image at this point
-    if (cumul_img_.rows() != 0 && cumul_img_.cols() != 0) {
+    if (has_cumul()) {
         // Threshold
-        double cumul_value = cumul_img_(b, a);
-        double root_intensity = local_map_(b, a);
+        double cumul_value = cumul_at(b, a);
+        double root_intensity = local_map_at(b, a);
         if (cumul_value > cumul_thresh_) {
             return std::nullopt;
         }
@@ -38,10 +63,10 @@ std::optional<Scan::Measurement> LocalMapScan::interpolate(double x, double y) c
     }
 
     // Get intensities at four corners
-    double int_ab = local_map_(b, a);
-    double int_ab1 = local_map_(b + 1, a);
-    double int_a1b = local_map_(b, a + 1);
-    double int_a1b1 = local_map_(b + 1, a + 1);
+    double int_ab = local_map_at(b, a);
+    double int_ab1 = local_map_at(b + 1, a);
+    double int_a1b = local_map_at(b, a + 1);
+    double int_a1b1 = local_map_at(b + 1, a + 1);
 
     // Get weights
     double u_tilde = u - static_cast<double>(a);
@@ -81,6 +106,10 @@ std::optional<Scan::Measurement> LocalMapScan::interpolate(double x, double y) c
 }
 
 bool LocalMapScan::check_coverage_at_point(double x, double y) const {
+    PixelCoords p = coord_to_image_coord(x, y);
+    if (p.first * p.first + p.second * p.second > max_range_ * max_range_) {
+        return false;
+    }
     // Check if the four pixels surrounding (x, y) are within image bounds
     Index root_px = get_root_pixel_coords(x, y);
     int a = root_px.first;
@@ -116,24 +145,50 @@ LocalMapScan::Index LocalMapScan::get_root_pixel_coords(double x, double y) cons
     return {px, py};
 }
 
-void LocalMapScan::load_data() {
-    if (local_map_.size() == 0) {
-        // cv::Mat img = load_img_bin(img_path_);
-        cv::Mat img = cv::imread(img_path_, cv::IMREAD_GRAYSCALE);
-        if (img.empty()) {
-            throw std::runtime_error(
-                "Failed to read image: " + img_path_.string()
-            );
-        }
-        img.convertTo(img, CV_32F, 1.0 / 255.0);
+cv::Mat LocalMapScan::blur(const cv::Mat& img_u8, const FrameProcessingOptions& opts) {
+    cv::Mat img;
+    img_u8.convertTo(img, CV_32F, 1.0 / 255.0);
 
-        cv::cv2eigen(img, local_map_);
+    const double eps = opts.min_int_val_tol;
+    cv::Mat blurred;
+    double percent_nonzero = 0.0;
+    double sigma = opts.adaptive_blur ? 3.0 : opts.gauss_blur_sigma;
+    while (percent_nonzero < opts.min_percent_nonzero) {
+        int ksize = (int(std::ceil(6 * sigma)) | 1);
+        cv::GaussianBlur(img, blurred, cv::Size(ksize, ksize), sigma);
+
+        double min_val, max_val;
+        cv::minMaxLoc(blurred, &min_val, &max_val);
+        blurred = (blurred - min_val) / (max_val - min_val);
+
+        percent_nonzero = 100.0 * cv::countNonZero(blurred > eps) / (blurred.rows * blurred.cols);
+
+        if (!opts.adaptive_blur || sigma > opts.max_blur_sigma) {
+            break;
+        }
+        sigma += 2.0;
     }
-    if (cumul_img_path_.has_value() && cumul_img_.size() == 0) {
-        // cv::Mat img = load_img_bin(cumul_img_path_.value());
-        cv::Mat img = cv::imread(cumul_img_path_.value(), cv::IMREAD_GRAYSCALE);
-        img.convertTo(img, CV_32F, 1.0 / 255.0);
-        cv::cv2eigen(img, cumul_img_);
+
+    cv::threshold(blurred, blurred, 0.0, 0.0, cv::THRESH_TOZERO);
+    cv::threshold(blurred, blurred, 1.0, 1.0, cv::THRESH_TRUNC);
+
+    cv::Mat out;
+    blurred.convertTo(out, CV_8U, 255.0);
+    return out;
+}
+
+void LocalMapScan::load_data() {
+    auto read = [](const fs::path& path) {
+        cv::Mat img = cv::imread(path, cv::IMREAD_GRAYSCALE);
+        if (img.empty()) {
+            throw std::runtime_error("Failed to read image: " + path.string());
+        }
+        return img;
+    };
+    const cv::Rect centre(crop_x_, crop_y_, img_width_, img_height_);
+    cv::cv2eigen(read(img_path_)(centre), local_map_u8_);
+    if (cumul_img_path_.has_value()) {
+        cv::cv2eigen(read(cumul_img_path_.value())(centre), cumul_u8_);
     }
 }
 
