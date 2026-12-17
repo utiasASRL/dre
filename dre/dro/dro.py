@@ -93,6 +93,7 @@ class Dro():
 
             # Some hardcoded parameters
             self.kImgPadding = 200
+            self.kUndistortionSteps = 1
             self.kOptFirstStep = 0.1
 
             # Time between the beginning of the previous scan and the current one (s)
@@ -221,6 +222,7 @@ class Dro():
         self.perLineInterpolation = torch.compile(self.perLineInterpolation, dynamic=True)
         self.polarToCartCoordCorrectionSparse = torch.compile(self.polarToCartCoordCorrectionSparse, dynamic=True)
         self.polarCoordCorrection = torch.compile(self.polarCoordCorrection)
+        self.interpolateRows = torch.compile(self.interpolateRows)
         self.imgDopplerInterpAndJacobian = torch.compile(self.imgDopplerInterpAndJacobian, dynamic=True)
         self.dopplerOffsetCosts = torch.compile(self.dopplerOffsetCosts, dynamic=True)
         self.cartToLocalMapIDSparse = torch.compile(self.cartToLocalMapIDSparse, dynamic=True)
@@ -342,7 +344,9 @@ class Dro():
         self.prepareLocalMapPolarCoords(self.local_map_polar, float(self.local_map_res))
         self.bilinearInterpolation(self.local_map, self.local_map_polar.clone())
         self.polarToCartCoordCorrectionSparse(warmup_pos, warmup_rot, warmup_shift)
-        polar_coord_corrected = self.polarCoordCorrection(warmup_pos, warmup_rot)
+        polar_coord_corrected = self.polarCoordCorrection(warmup_pos[:, 0], warmup_pos[:, 1], warmup_rot)
+        warmup_cell = self.interpolateRows(warmup_rot, polar_coord_corrected[:, :, 0])
+        self.polarCoordCorrection(warmup_cell, warmup_cell, warmup_cell)
         if self.use_doppler:
             self.imgDopplerInterpAndJacobian(warmup_shift)
             self.dopplerOffsetCosts(warmup_shift, torch.arange(-33, 34, device=self.device).float() * self.kDopplerOutlierShiftStep)
@@ -1151,14 +1155,13 @@ class Dro():
             return cart, x_rot, y_rot, d_cart_d_shift
 
 
-    # Correcting the scan polar coordinates to cartesian coordinates based on the per azimuth poses
-    # (used for scan undistortion before updating the local map)
-    def polarCoordCorrection(self, pos, rot):
+    # Polar coordinates, in the raw scan, of the polar grid cells of the undistorted scan.
+    # pos_x, pos_y and rot are the reference pose in the radar frame at the time each cell was
+    # measured, per row (nb_azimuths, 1) or per cell (nb_azimuths, nb_ranges)
+    def polarCoordCorrection(self, pos_x, pos_y, rot):
         with torch.no_grad():
             # Get the polar coordinates of the image
             polar_coord = self.polar_coord_raw_gp_infered
-            pos = pos.reshape((-1, 2))
-            rot = rot.reshape((-1, 1))
 
             c_az = torch.cos(polar_coord[:, :, 0])
             s_az = torch.sin(polar_coord[:, :, 0])
@@ -1172,8 +1175,8 @@ class Dro():
             y_rot = x * s_rot + y * c_rot
 
             # Translate the coordinates
-            x_trans = x_rot + pos[:, 0].unsqueeze(1)
-            y_trans = y_rot + pos[:, 1].unsqueeze(1)
+            x_trans = x_rot + pos_x
+            y_trans = y_rot + pos_y
 
             # Get the new polar coordinates
             polar = torch.zeros((self.nb_azimuths, polar_coord.shape[1], 2)).to(self.device)
@@ -1182,6 +1185,17 @@ class Dro():
             polar[:, :, 1] = torch.sqrt(sq_norm)
 
             return polar
+
+    # Per row values (nb_azimuths, 1) linearly interpolated at fractional row indices, clamped to the scan
+    def interpolateRows(self, values, row_idx):
+        with torch.no_grad():
+            n = values.shape[0]
+            idx = row_idx.clamp(0, n - 1)
+            i0 = torch.floor(idx).long()
+            i1 = torch.clamp(i0 + 1, max=n - 1)
+            f = idx - i0.float()
+            v = values.reshape(-1)
+            return v[i0] * (1 - f) + v[i1] * f
 
 
 
@@ -1300,10 +1314,19 @@ class Dro():
             # Undistort the scan to the beginning of the scan
             rot_mats_transposed = torch.concatenate((torch.cos(scan_rot), torch.sin(scan_rot), -torch.sin(scan_rot), torch.cos(scan_rot)), dim=1).reshape((-1,2,2))
             pos = rot_mats_transposed @ (-scan_pos.reshape((-1,2,1)))
-            rot = -scan_rot
-            polar_coord_corrected = self.polarCoordCorrection(pos, rot)
-            polar_az = polar_coord_corrected[:,:,0] - self.azimuths[0]
-            polar_az = torch.where(polar_az < 0, polar_az + 2*torch.pi, polar_az) * ((self.nb_azimuths) / (2*torch.pi))
+            rot = -scan_rot.reshape((-1, 1))
+            pos_x, pos_y = pos[:, 0], pos[:, 1]
+            cell_x, cell_y, cell_rot = pos_x, pos_y, rot
+            # Each cell is measured at the time of the raw row it falls in, not of its own row: the
+            # pose is re-evaluated at that row (the error shrinks by about yaw rate / spin rate per step)
+            for i in range(self.kUndistortionSteps + 1):
+                polar_coord_corrected = self.polarCoordCorrection(cell_x, cell_y, cell_rot)
+                polar_az = polar_coord_corrected[:,:,0] - self.azimuths[0]
+                polar_az = torch.where(polar_az < 0, polar_az + 2*torch.pi, polar_az) * ((self.nb_azimuths) / (2*torch.pi))
+                if i < self.kUndistortionSteps:
+                    cell_x = self.interpolateRows(pos_x, polar_az)
+                    cell_y = self.interpolateRows(pos_y, polar_az)
+                    cell_rot = self.interpolateRows(rot, polar_az)
             polar_coord_corrected = torch.stack((polar_az, (polar_coord_corrected[:,:,1] - (res/2.0)) / res), dim=2)
             shifted = torch.concatenate((shifted, shifted[0,:].unsqueeze(0)), dim=0)
             polar_target = self.bilinearInterpolation(shifted, polar_coord_corrected)
