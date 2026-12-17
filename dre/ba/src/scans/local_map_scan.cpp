@@ -145,6 +145,38 @@ LocalMapScan::Index LocalMapScan::get_root_pixel_coords(double x, double y) cons
     return {px, py};
 }
 
+cv::Mat LocalMapScan::blur(const cv::Mat& img_u8, const FrameProcessingOptions& opts) {
+    cv::Mat img;
+    img_u8.convertTo(img, CV_32F, 1.0 / 255.0);
+
+    const double eps = opts.min_int_val_tol;
+    cv::Mat blurred;
+    double percent_nonzero = 0.0;
+    double sigma = opts.adaptive_blur ? 3.0 : opts.gauss_blur_sigma;
+    while (percent_nonzero < opts.min_percent_nonzero) {
+        int ksize = (int(std::ceil(6 * sigma)) | 1);
+        cv::GaussianBlur(img, blurred, cv::Size(ksize, ksize), sigma);
+
+        double min_val, max_val;
+        cv::minMaxLoc(blurred, &min_val, &max_val);
+        blurred = (blurred - min_val) / (max_val - min_val);
+
+        percent_nonzero = 100.0 * cv::countNonZero(blurred > eps) / (blurred.rows * blurred.cols);
+
+        if (!opts.adaptive_blur || sigma > opts.max_blur_sigma) {
+            break;
+        }
+        sigma += 2.0;
+    }
+
+    cv::threshold(blurred, blurred, 0.0, 0.0, cv::THRESH_TOZERO);
+    cv::threshold(blurred, blurred, 1.0, 1.0, cv::THRESH_TRUNC);
+
+    cv::Mat out;
+    blurred.convertTo(out, CV_8U, 255.0);
+    return out;
+}
+
 void LocalMapScan::load_data() {
     auto read = [](const fs::path& path) {
         cv::Mat img = cv::imread(path, cv::IMREAD_GRAYSCALE);

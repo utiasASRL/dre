@@ -95,6 +95,45 @@ public:
         img_height_(local_map.rows()),
         local_map_(local_map) {}
 
+    // In-memory 8-bit local map, with an optional cumulative returns image of the same size
+    LocalMapScan(
+        int64_t timestamp,
+        int scan_id,
+        double local_map_res,
+        double max_range,
+        const OptimizationOptions& opts,
+        const lgmath::se3::Transformation& pose,
+        const cv::Mat& local_map_u8,
+        const cv::Mat& cumul_u8 = cv::Mat())
+        : Scan(timestamp, scan_id, opts.meas_std, pose),
+        res_(local_map_res),
+        max_range_(max_range),
+        range_factor_(opts.range_factor),
+        cumul_thresh_(opts.cumul_thresh),
+        zero_thresh_(opts.zero_thresh),
+        img_width_(local_map_u8.cols),
+        img_height_(local_map_u8.rows) {
+        if (local_map_u8.type() != CV_8UC1) {
+            throw std::invalid_argument("Local map image must be 8-bit single channel");
+        }
+        crop_x_ = crop_margin(img_width_);
+        crop_y_ = crop_margin(img_height_);
+        img_width_ -= 2 * crop_x_;
+        img_height_ -= 2 * crop_y_;
+        const cv::Rect centre(crop_x_, crop_y_, img_width_, img_height_);
+        cv::cv2eigen(local_map_u8(centre), local_map_u8_);
+        if (!cumul_u8.empty()) {
+            if (cumul_u8.size() != local_map_u8.size() || cumul_u8.type() != CV_8UC1) {
+                throw std::invalid_argument("Cumulative returns image must match the local map");
+            }
+            cv::cv2eigen(cumul_u8(centre), cumul_u8_);
+        }
+    }
+
+    // Gaussian blur, renormalized to [0, 1], of an 8-bit local map; returns an 8-bit image.
+    // With adaptive_blur, sigma grows until min_percent_nonzero of the pixels exceed min_int_val_tol.
+    static cv::Mat blur(const cv::Mat& img_u8, const FrameProcessingOptions& opts);
+
     std::optional<Measurement> interpolate(double x, double y) const override;
     bool check_coverage_at_point(double x, double y) const override;
     double res() const { return res_; }
@@ -120,11 +159,11 @@ public:
     // Load/unload heavy data
     void load_data() override;
     void unload_data() override {
-        local_map_u8_.resize(0, 0);
-        cumul_u8_.resize(0, 0);
         if (img_path_.empty()) {
             return;  // in-memory map, nothing to reload
         }
+        local_map_u8_.resize(0, 0);
+        cumul_u8_.resize(0, 0);
         local_map_.resize(0, 0);
         cumul_img_.resize(0, 0);
     }
@@ -136,7 +175,8 @@ public:
     }
     std::size_t data_bytes() const override {
         if (img_path_.empty()) {
-            return sizeof(float) * (local_map_.size() + cumul_img_.size());
+            return sizeof(float) * (local_map_.size() + cumul_img_.size()) +
+                   local_map_u8_.size() + cumul_u8_.size();
         }
         const std::size_t pixels = static_cast<std::size_t>(img_width_) * img_height_;
         return pixels * (cumul_img_path_.has_value() ? 2 : 1);

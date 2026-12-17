@@ -80,8 +80,8 @@ Not started by `mode_launch.py` — run manually alongside a pipeline, or replac
 
 | Node | Language | Role |
 |------|----------|------|
-| `loc_node` | C++ | Loads a `voxel_map.bin`, aligns each incoming DRO local map against it via direct optimization, and publishes a `DRLEstimate` |
-| `initial_pose_selector` | Python | One-shot interactive tool (matplotlib click) to pick/confirm the initial pose used to seed `loc_node`, unless `skip_selector` is set |
+| `loc_node` | C++ | Loads a `voxel_map.bin`, aligns each incoming DRO local map against it via direct optimization (seeded by DRO's relative motion), publishes a `DRLEstimate` and saves the trajectory |
+| `initial_pose_selector` | Python | Publishes the map pose of DRO's odometry origin, which seeds `loc_node`: the map origin (`init_mode: start`), from a click on the map (`init_mode: selector`) or from ground truth (`init_mode: gt`) |
 | `loc_viz_node` | Python | Visualizes the live scan overlaid on the map plus the current pose estimate |
 
 ## Dependencies
@@ -165,7 +165,7 @@ ros2 launch dre mode_launch.py mode:=mapping
 | `dro` | `dro_node` + RViz | Odometry only |
 | `pogo` | `dro_node`, `raplace_node`, `registration_node`, `pogo_node` + RViz | Dr-PoGO pipeline (odometry + loop closure + pose graph, no mapping) |
 | `mapping` | All of the above plus `mapping_node`, `map_viz_node` | Full online pipeline: odometry, loop closure, pose graph, and live voxel-map building |
-| `localization` | `dro_node`, `raplace_node`, `registration_node`, `loc_node`, `initial_pose_selector`, `loc_viz_node`, `map_viz_node` + RViz | Localize live DRO output against a voxel map built in a previous run (DRL) |
+| `localization` | `dro_node`, `loc_node`, `initial_pose_selector`, `loc_viz_node`, `map_viz_node` + RViz | Localize live DRO output against a voxel map built in a previous run (DRL) |
 
 `mode_node` also publishes the active mode (latched) on `/operational_mode`, which nodes that behave differently per mode (e.g. `raplace_node`, querying vs. inserting into its history) read to know what's going on around them.
 
@@ -268,10 +268,12 @@ Import the dataset's devkit with `require(module, "requirements-<dataset>.txt")`
 
 ### 4. Localize against a previously built map (DRL)
 
-Point `config/config_loc.yaml`'s `map_path` at a `voxel_map.bin` produced by a previous `mapping_node` run (or an offline `dr_ba` map), set an `initial_pose` (or leave `skip_selector: false` to pick one interactively when `initial_pose_selector` starts), then:
+Point `config/config_loc.yaml`'s `map_path` at a `voxel_map.bin` produced by an offline `dr_ba` run (or a previous `mapping_node` run) and choose `init_mode`, which sets where DRO's odometry origin is in the map: `start` assumes the vehicle starts at the map's origin (the first pose of the mapping sequence), `selector` lets you click the vehicle's current pose on the map, and `gt` computes it from the ground truth of both sequences (found under `gt_data_path`; only `initial_pose_selector` reads ground truth, `loc_node` never does). Then launch, and feed it data as in step 3:
 ```bash
 ros2 launch dre mode_launch.py mode:=localization
+ros2 run dre dataset_player -p <path_to_sequence> -r 1.0
 ```
+The first frame starts from that origin composed with DRO's pose; each later frame starts from the previous estimate moved by DRO's relative motion, then is aligned to the map. Its `frame_processing` and `optimization` blocks use the same keys as `ba/ba_config.yaml`, and the scan blur is the same function `dr_ba` uses, so keep them matched to the map's settings. With `use_cumul_thresh`, measurements are gated by DRO's cumulative returns as in Dr-BA. Results go to `output/loc/<sequence_id>/`.
 
 ### 5. Build a map offline with Dr-BA
 
@@ -305,7 +307,7 @@ All YAML config files live under `config/`.
 | `config_registration.yaml` | `registration_node` | `lowe_ratio`, `ransac_thr`, `max_img_size`, `use_gpu_if_available` |
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
-| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `initial_pose`, scan-blurring and optimization parameters |
+| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages
@@ -329,6 +331,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
+- `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations and runtime per frame) and `map_info.txt` (the map localized against): written by `loc_node`.
 
 `dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. It also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
 

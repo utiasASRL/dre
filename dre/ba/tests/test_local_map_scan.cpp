@@ -207,3 +207,25 @@ TEST(LocalMapScanTests, ValidateInterpolation) {
     meas = scan2.interpolate(x_query, y_query);
     EXPECT_FALSE(meas.has_value());
 }
+TEST(LocalMapScanTests, InMemoryU8WithCumulativeReturns) {
+    cv::Mat local_map(5, 5, CV_8UC1, cv::Scalar(128));
+    cv::Mat cumul(5, 5, CV_8UC1, cv::Scalar(0));
+    cumul.at<uint8_t>(2, 2) = 255;
+
+    lgmath::se3::Transformation pose;
+    ba::OptimizationOptions opts = create_test_options();
+    ba::LocalMapScan scan(1, 1, 1.0, 1e9, opts, pose, local_map, cumul);
+    ASSERT_TRUE(scan.data_loaded());
+
+    // Root pixel (2, 2) has a cumulative return above cumul_thresh
+    EXPECT_FALSE(scan.interpolate(0.0, 0.0).has_value());
+
+    // Root pixel (1, 1) has none
+    auto meas = scan.interpolate(1.0, -1.0);
+    ASSERT_TRUE(meas.has_value());
+    EXPECT_NEAR(meas->intensity, 128.0 / 255.0, 1e-6);
+
+    // In-memory data survives an unload
+    scan.unload_data();
+    EXPECT_TRUE(scan.data_loaded());
+}
