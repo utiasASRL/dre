@@ -14,7 +14,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <message_filters/subscriber.h>
 #include <message_filters/synchronizer.h>
-#include <message_filters/sync_policies/approximate_time.h>
+#include <message_filters/sync_policies/exact_time.h>
 #include <Eigen/Dense>
 #include <opencv2/opencv.hpp>
 #include <yaml-cpp/yaml.h>
@@ -80,9 +80,9 @@ public:
 private:
     using ImageMsg = sensor_msgs::msg::Image;
     using InfoMsg = dre::msg::LocalMapInfo;
-    using SyncPolicy = message_filters::sync_policies::ApproximateTime<ImageMsg, InfoMsg>;
+    using SyncPolicy = message_filters::sync_policies::ExactTime<ImageMsg, InfoMsg>;
     using Sync = message_filters::Synchronizer<SyncPolicy>;
-    using SyncCumulPolicy = message_filters::sync_policies::ApproximateTime<ImageMsg, ImageMsg, InfoMsg>;
+    using SyncCumulPolicy = message_filters::sync_policies::ExactTime<ImageMsg, ImageMsg, InfoMsg>;
     using SyncCumul = message_filters::Synchronizer<SyncCumulPolicy>;
 
     static lgmath::se2::Transformation make_pose(double x, double y, double theta) {
