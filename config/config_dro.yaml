@@ -1,7 +1,7 @@
 direct:
   local_map_res: 0.1
   local_map_update_alpha: 0.1
-  max_local_map_range: 150.0
+  max_local_map_range: 120.0
   max_range: 70.0
   min_range: 4.0
 doppler:
@@ -50,8 +50,8 @@ estimation:
   doppler_fade_min_vel: 1.0
   doppler_fade_max_vel: 2.0
 gp:
-  lengthscale_az: 2.0
-  lengthscale_range: 4.0
+  lengthscale_az: 1.0
+  lengthscale_range: 1.0
   sz: 0.6
 log:
   display: false
@@ -72,6 +72,6 @@ radar:
   doppler_enabled: true
   nb_azimuths: 400
 solver:
-  nb_iter: 250
-  cost_tol: 1.0E-6
-  step_tol: 1.0E-5
+  nb_iter: 25
+  cost_tol: 1.0E-4
+  step_tol: 1.0E-4
