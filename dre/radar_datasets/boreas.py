@@ -8,7 +8,7 @@ import yaml
 from .base import RadarScan, RadarSequence, require
 
 # Environment of each Boreas-RT sequence
-SEQUENCE_GROUPS = {
+BOREAS_RT_SEQUENCE_GROUPS = {
     "Suburbs": ["2024-12-03-12-54", "2024-12-05-14-25", "2025-01-08-10-59", "2025-01-08-11-22",
                 "2025-01-08-12-28", "2025-02-15-16-58", "2025-02-15-17-19", "2025-02-21-14-51",
                 "2025-02-22-11-32", "2025-02-22-12-26"],
@@ -32,6 +32,27 @@ SEQUENCE_GROUPS = {
     "Urban": ["2025-08-06-06-33", "2025-08-06-07-05", "2025-08-06-07-41", "2025-08-06-08-35",
               "2025-08-06-10-48", "2025-08-06-11-32", "2025-08-06-12-20"],
 }
+# Original Boreas (2020-2021), all on the Glen Shields route (Boreas-RT's Suburbs), split at the
+# radar upgrade of 2021-09-21 (pyboreas' radar_resolution_upgrade_time, after which it reads the
+# scans at 0.04381 m per bin instead of 0.0596; 3360 bins per scan before, 6848 after). Neither
+# half has up/down chirp alternation (constant chirp flags), so DRO runs them without Doppler.
+BOREAS_SEQUENCE_GROUPS = {
+    "GlenShields-0596": ["2020-11-26-13-58", "2020-12-01-13-26", "2020-12-04-14-00", "2020-12-18-13-44",
+                         "2021-01-15-12-17", "2021-01-19-15-08", "2021-01-26-10-59", "2021-01-26-11-22",
+                         "2021-02-02-14-07", "2021-02-09-12-55", "2021-03-02-13-38", "2021-03-09-14-23",
+                         "2021-03-23-12-43", "2021-03-30-14-23", "2021-04-08-12-44", "2021-04-13-14-49",
+                         "2021-04-15-18-55", "2021-04-20-14-11", "2021-04-22-15-00", "2021-04-29-15-55",
+                         "2021-05-06-13-19", "2021-05-13-16-11", "2021-06-03-16-00", "2021-06-17-17-52",
+                         "2021-06-29-18-53", "2021-06-29-20-43", "2021-07-20-17-33", "2021-07-27-14-43",
+                         "2021-08-05-13-34", "2021-09-02-11-42", "2021-09-07-09-35", "2021-09-08-21-00",
+                         "2021-09-14-20-00"],
+    "GlenShields-04381": ["2021-10-05-15-35", "2021-10-15-12-35", "2021-10-22-11-36", "2021-10-26-12-35",
+                          "2021-11-02-11-16", "2021-11-06-18-55", "2021-11-14-09-47", "2021-11-16-14-10",
+                          "2021-11-23-14-27", "2021-11-28-09-18"],
+}
+# Groups of each dataset (batches/boreas_queue.py takes a dataset name for all of its groups)
+DATASET_GROUPS = {"boreas_rt": list(BOREAS_RT_SEQUENCE_GROUPS), "boreas": list(BOREAS_SEQUENCE_GROUPS)}
+SEQUENCE_GROUPS = {**BOREAS_RT_SEQUENCE_GROUPS, **BOREAS_SEQUENCE_GROUPS}
 SEQUENCE_GROUP = {f"boreas-{s}": g for g, seqs in SEQUENCE_GROUPS.items() for s in seqs}
 
 

@@ -1,0 +1,29 @@
+# DRO preset for the original Boreas (2020-2021). No Doppler (no up/down chirp alternation).
+# Covers both radar resolutions: DRO uses each scan's resolution from the player.
+direct:
+  local_map_res: 0.1
+  local_map_update_alpha: 0.1
+  max_local_map_range: 150.0
+  max_range: 70.0
+  min_range: 4.0
+estimation:
+  use_gyro: true
+  estimate_gyro_bias: true
+  gyro_bias_max_vel: 0.1
+log:
+  save_local_maps: false
+  save_cumulative_image: false
+  save_diagnostics: false
+radar:
+  beta_corr_fact: 0.8
+  del_f: 893.0E6
+  ft: 76.04E9
+  meas_freq: 1600.0
+  range_offset: -0.31
+  resolution: 0.0596
+  doppler_enabled: false
+  nb_azimuths: 400
+solver:
+  nb_iter: 250
+  cost_tol: 1.0E-6
+  step_tol: 1.0E-5

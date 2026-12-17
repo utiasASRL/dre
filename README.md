@@ -142,6 +142,7 @@ source install/setup.bash
 `config/config_dro.yaml` ships populated with Boreas RT defaults (also kept as a reference preset under `config/templates/`) — edit it directly, or restore it from the template if needed.
 For MulRan, convert the sequences to the Boreas layout with `prepare_mulran.py` (see its header for details; it applies one radar/IMU calibration to the whole dataset, estimated with `calibrate_mulran.py`), then copy `config/templates/config_dro_mulran.yaml` over `config/config_dro.yaml`.
 For CANOE, copy `config/templates/config_dro_canoe.yaml` over `config/config_dro.yaml`.
+For the original Boreas (2020-2021), copy `config/templates/config_dro_boreas.yaml` over `config/config_dro.yaml` (or pass it as `DRO_CONFIG` to `batches/supervisor.sh`); it covers sequences on both sides of the 2021-09-21 radar resolution change.
 You can also customize the RaPlace, registration, pose-graph, mapping, and localization config files if desired (all parameters should have reasonable defaults though).
 
 Note that by default, the registration node is set to use GPU if available. Depending on your hardware and the size of the local maps, this may slow down the processing of DRO's odometry (both nodes can compete for GPU resources). If you want to disable GPU usage for loop registration, simply set `use_gpu_if_available: false` in the `config/config_registration.yaml` file. It will be slower to compute the loop registration (using only 1 CPU thread), but DRO's behaviour will be more predictable.
