@@ -3,6 +3,8 @@
 # Replays a recorded sequence as ROS 2 topics: radar image, radar info and IMU (gyro in the radar frame)
 import argparse
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import rclpy
@@ -37,11 +39,34 @@ class DatasetPlayerNode(Node):
     def getElapsedTime(self):
         return ((time.time() * 1e6) - self.actual_time_origin) * self.playback_rate
 
-    def loadNextRadar(self, next_radar_idx):
-        self.next_radar = self.sequence.load_scan(next_radar_idx)
+    def loadNextRadar(self, next_radar_idx, block=True):
+        """Set self.next_radar to scan next_radar_idx, loaded ahead by the prefetch threads.
+
+        Scans are read in the background, up to prefetch_depth ahead. With block=False this
+        returns False (leaving next_radar None) while the scan is still loading, so a slow
+        read (e.g. a network drive under load) never holds up the IMU stream: dro_node
+        tolerates a late scan, but gives up on a scan whose trailing IMU is late.
+        """
+        while self.prefetch and self.prefetch[0][0] < next_radar_idx:
+            self.prefetch.popleft()[1].cancel()
+        if not self.prefetch or self.prefetch[0][0] != next_radar_idx:
+            self.prefetch.clear()
+            self.prefetch_next = next_radar_idx
+            self.topUpPrefetch()
+        if not block and not self.prefetch[0][1].done():
+            return False
+        self.next_radar = self.prefetch.popleft()[1].result()
+        self.topUpPrefetch()
+        return True
+
+    def topUpPrefetch(self):
+        while len(self.prefetch) < self.prefetch_depth and self.prefetch_next < self.num_frames:
+            idx = self.prefetch_next
+            self.prefetch.append((idx, self.prefetch_pool.submit(self.sequence.load_scan, idx)))
+            self.prefetch_next += 1
 
     def __init__(self, sequence_path, playback_rate, no_wait=False, start_frame=0, nb_frames=-1,
-                 dataset=None):
+                 dataset=None, prefetch_depth=16, prefetch_threads=4):
         super().__init__('dataset_player_node')
 
         self.playback_rate = playback_rate
@@ -75,6 +100,12 @@ class DatasetPlayerNode(Node):
             keep = self.imu_timestamps <= scan_stamps[num_frames - 1] + 1.5e6
             self.imu_timestamps = self.imu_timestamps[keep]
             self.imu_gyr = self.imu_gyr[keep]
+        self.num_frames = num_frames
+        self.prefetch_depth = max(1, prefetch_depth)
+        self.prefetch_pool = ThreadPoolExecutor(max_workers=max(1, prefetch_threads),
+                                                thread_name_prefix='scan_prefetch')
+        self.prefetch = deque()   # (scan index, future), in index order
+        self.prefetch_next = next_radar_idx
         next_imu_idx = 0
         self.loadNextRadar(next_radar_idx)
         data_time_origin = self.next_radar.times_us[0] - 1e6
@@ -86,6 +117,16 @@ class DatasetPlayerNode(Node):
         radar_info_pub = self.create_publisher(RadarInfo, '/dre/radar/info', 10)
         bridge = CvBridge()
 
+        # Wait for the subscribers (dro_node) to be matched: messages published before
+        # discovery completes are dropped, and with prefetched scans the first few go out
+        # within milliseconds, so all of them could be lost and playback would never start.
+        deadline = time.time() + 30.0
+        pubs = (imu_pub, radar_image_pub, radar_info_pub)
+        while any(p.get_subscription_count() == 0 for p in pubs) and time.time() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.05)
+        if any(p.get_subscription_count() == 0 for p in pubs):
+            self.get_logger().warning("No subscriber on the radar/IMU topics after 30 s; playing anyway.")
+
         if self.no_wait:
             # Publish the first scan straight away, then advance on each odometry message
             self.next_time = self.next_radar.times_us[-1] + 0.5e6
@@ -95,6 +136,9 @@ class DatasetPlayerNode(Node):
             data_time_origin = 0.0
 
         while True:
+            if self.next_radar is None and next_radar_idx < num_frames:
+                self.loadNextRadar(next_radar_idx, block=False)
+
             if not self.no_wait:
                 elapsed_actual_time = self.getElapsedTime()
             else:
@@ -121,10 +165,7 @@ class DatasetPlayerNode(Node):
                 radar_info_pub.publish(radar_info_msg)
 
                 next_radar_idx += 1
-                if(next_radar_idx == num_frames):
-                    self.next_radar = None
-                else:
-                    self.loadNextRadar(next_radar_idx)
+                self.next_radar = None   # the next one is picked up once loaded, see loop top
 
             if(next_imu_idx < len(self.imu_timestamps)) and (elapsed_actual_time > (self.imu_timestamps[next_imu_idx] - data_time_origin)):
                 imu_msg = Imu()
@@ -143,11 +184,13 @@ class DatasetPlayerNode(Node):
             if not self.no_wait:
                 time.sleep(0.001)
 
-            if (self.next_radar is None) and self.trailingImuDone(next_imu_idx):
+            if (next_radar_idx >= num_frames) and self.trailingImuDone(next_imu_idx):
                 self.get_logger().info("Finished playing all data.")
                 break
 
             rclpy.spin_once(self, timeout_sec=0.001)
+
+        self.prefetch_pool.shutdown(wait=False, cancel_futures=True)
 
         # Wait for dro_node to confirm (via dro_odometry) it processed the last scan
         self.get_logger().info("Waiting for dro_node to confirm the last radar frame was processed...")
@@ -178,11 +221,14 @@ def main():
     parser.add_argument('-r', '--playback_rate', type=float, default=1.0, help='Playback rate (1.0 = real-time). Set to 0 to publish each scan as soon as the previous one has been processed by the DRO node, ignoring the timestamps.')
     parser.add_argument('-s', '--start_frame', type=int, default=0, help='Index of the first radar frame to play')
     parser.add_argument('-n', '--nb_frames', type=int, default=-1, help='Number of radar frames to play (all the remaining ones if <= 0)')
+    parser.add_argument('--prefetch', type=int, default=16, help='Number of radar scans loaded ahead in the background')
+    parser.add_argument('--prefetch_threads', type=int, default=4, help='Threads loading scans ahead (parallel reads hide the latency of network drives)')
     args = parser.parse_args()
 
     rclpy.init()
     DatasetPlayerNode(args.sequence_path, args.playback_rate, args.playback_rate == 0,
-                      args.start_frame, args.nb_frames, args.dataset)
+                      args.start_frame, args.nb_frames, args.dataset,
+                      args.prefetch, args.prefetch_threads)
     rclpy.shutdown()
 
 
