@@ -1,7 +1,8 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
 from launch_ros.actions import Node
-from launch.substitutions import LaunchConfiguration
+from launch_ros.substitutions import FindPackageShare
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -19,6 +20,12 @@ def generate_launch_description() -> LaunchDescription:
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "dds_profile",
+                default_value=PathJoinSubstitution([FindPackageShare("dre"), "config", "fastdds_shm.xml"]),
+                description="Fast DDS profile of the launched nodes (FASTRTPS_DEFAULT_PROFILES_FILE)",
+            ),
+            SetEnvironmentVariable("FASTRTPS_DEFAULT_PROFILES_FILE", LaunchConfiguration("dds_profile")),
             DeclareLaunchArgument(
                 "mode",
                 default_value="dro",

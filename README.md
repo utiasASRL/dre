@@ -161,6 +161,7 @@ ros2 launch dre mode_launch.py mode:=mapping
 | `mode` | `dro` | Which pipeline to run: `dro`, `pogo`, `mapping`, or `localization` (see `mode_node.py`'s `MODE_TABLE`) |
 | `headless` | `false` | If `true`, skip RViz for the chosen mode |
 | `save_ba_inputs` | `false` | If `true`, DRO also saves the local maps, their poses and cumulative returns used by offline Dr-BA (see below) |
+| `dds_profile` | `config/fastdds_shm.xml` | Fast DDS profile of the launched nodes, set as `FASTRTPS_DEFAULT_PROFILES_FILE` (the per-pipeline launch files take it too) |
 
 | Mode | Nodes started | Use case |
 |------|---------------|----------|
@@ -168,6 +169,8 @@ ros2 launch dre mode_launch.py mode:=mapping
 | `pogo` | `dro_node`, `raplace_node`, `registration_node`, `pogo_node` + RViz | Dr-PoGO pipeline (odometry + loop closure + pose graph, no mapping) |
 | `mapping` | All of the above plus `mapping_node`, `map_viz_node` | Full online pipeline: odometry, loop closure, pose graph, and live voxel-map building |
 | `localization` | `dro_node`, `loc_node`, `initial_pose_selector`, `loc_viz_node`, `map_viz_node` + RViz | Localize live DRO output against a voxel map built in a previous run (DRL) |
+
+**Transport:** DRO publishes two 2401×2401 images per frame (local map and cumulative returns, 5.8 MB each). With Fast DDS's default shared-memory settings, or over UDP, these are split into fragments, and a lost fragment holds back delivery of the following frames until it is resent: on long live runs `loc_node` then receives the local maps in bursts, up to ~2 s late. `config/fastdds_shm.xml` gives shared memory room for whole images and keeps UDP on localhost; with it, local maps reach `loc_node` ~1 ms after being published. The launch files set it for the nodes they start; give it to `dataset_player` too when replaying at a real-time rate (`export FASTRTPS_DEFAULT_PROFILES_FILE=$(ros2 pkg prefix dre)/share/dre/config/fastdds_shm.xml`).
 
 `mode_node` also publishes the active mode (latched) on `/operational_mode`, which nodes that behave differently per mode (e.g. `raplace_node`, querying vs. inserting into its history) read to know what's going on around them.
 
@@ -309,7 +312,8 @@ All YAML config files live under `config/`.
 | `config_registration.yaml` | `registration_node` | `lowe_ratio`, `ransac_thr`, `max_img_size`, `use_gpu_if_available` |
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
-| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`), optimization parameters and `speed` (`fast: false` runs the reference implementation; `blur_full_norm: false` normalizes the blurred local map over the area the solve uses only) and `best_effort_images` (receive the local map images best effort, dropping a frame instead of waiting for a lost one to be resent) |
+| `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
+| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`), optimization parameters and `speed` (`fast: false` runs the reference implementation; `blur_full_norm: false` normalizes the blurred local map over the area the solve uses only) |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages

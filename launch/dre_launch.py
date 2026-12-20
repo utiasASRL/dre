@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler, SetEnvironmentVariable
 from launch.event_handlers import OnProcessIO
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -103,6 +103,12 @@ def generate_launch_description() -> LaunchDescription:
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "dds_profile",
+                default_value=PathJoinSubstitution([FindPackageShare("dre"), "config", "fastdds_shm.xml"]),
+                description="Fast DDS profile of the launched nodes (FASTRTPS_DEFAULT_PROFILES_FILE)",
+            ),
+            SetEnvironmentVariable("FASTRTPS_DEFAULT_PROFILES_FILE", LaunchConfiguration("dds_profile")),
             DeclareLaunchArgument(
                 "map_output_path",
                 default_value=default_map_output_path,
