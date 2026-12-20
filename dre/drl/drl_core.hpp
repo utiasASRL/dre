@@ -1,9 +1,12 @@
 // Per-frame direct radar localization against a voxel map, shared by loc_node and drl_bench
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 #include <omp.h>
 
@@ -27,6 +30,32 @@ struct StageTimes {
     double total = 0.0;
 };
 
+// Implementation choices that trade nothing or little accuracy for speed (defaults = reference implementation)
+struct SpeedOptions {
+    bool fast_solve = false;     // flat voxel arrays and an inlined interpolation with the pose inverse hoisted
+    std::string blur = "reference";  // reference (LocalMapScan::blur), cv32 / cv16 (OpenCV float / fixed point on
+                                     // the crop window), sep (multithreaded separable float blur)
+    bool blur_full_norm = true;  // sep: normalize over the whole image as the reference does, else over the window
+    int solve_threads = 0;       // threads for the solve (<=0: num_threads)
+    int blur_threads = 0;        // threads for the sep blur (<=0: num_threads)
+
+    bool any() const { return fast_solve || blur != "reference"; }
+
+    static SpeedOptions load(const YAML::Node& node) {
+        SpeedOptions o;
+        if (!node) return o;
+        o.fast_solve = node["fast_solve"].as<bool>(o.fast_solve);
+        o.blur = node["blur"].as<std::string>(o.blur);
+        o.blur_full_norm = node["blur_full_norm"].as<bool>(o.blur_full_norm);
+        o.solve_threads = node["solve_threads"].as<int>(o.solve_threads);
+        o.blur_threads = node["blur_threads"].as<int>(o.blur_threads);
+        if (o.blur != "reference" && o.blur != "cv32" && o.blur != "cv16" && o.blur != "sep") {
+            throw std::invalid_argument("speed.blur must be reference, cv32, cv16 or sep");
+        }
+        return o;
+    }
+};
+
 struct Result {
     lgmath::se2::Transformation pose;
     int iterations = 0;
@@ -39,14 +68,17 @@ struct Result {
 class Localizer {
 public:
     Localizer(const ba::VoxelMap& map, const ba::FrameProcessingOptions& proc, const ba::OptimizationOptions& opt,
-              int num_threads)
-        : map_(map), proc_(proc), opt_(opt), num_threads_(num_threads) {}
+              int num_threads, const SpeedOptions& speed = SpeedOptions())
+        : map_(map), proc_(proc), opt_(opt), num_threads_(num_threads), speed_(speed) {}
 
     // Aligns a raw 8-bit DRO local map (and optional cumulative returns) to the map, starting from init_pose.
     // blur_scale widens the Gaussian blur.
     Result localize(const cv::Mat& img_u8, const cv::Mat& cumul_u8, double res,
                     const lgmath::se2::Transformation& init_pose, int64_t t_us, int frame_idx,
                     double blur_scale = 1.0) const {
+        if (speed_.any()) {
+            return localize_fast(img_u8, cumul_u8, res, init_pose, blur_scale);
+        }
         using clock = std::chrono::steady_clock;
         const auto ms = [](clock::time_point a, clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
@@ -142,10 +174,294 @@ public:
     }
 
 private:
+    // Pixels dropped on each side of a dimension, as LocalMapScan crops
+    int crop_margin(int size, double res) const {
+        const double half = std::ceil(proc_.max_dist / res) + 2.0;
+        const double margin = std::floor(0.5 * (size - 1) - half);
+        return (std::isfinite(margin) && margin > 0.0) ? static_cast<int>(margin) : 0;
+    }
+
+    // Blurred, [0, 1]-normalized 8-bit image of the crop window only, with OpenCV. Pixels within the kernel
+    // radius outside the window are still read, so values match a full-image blur; the normalization range
+    // is taken over the window.
+    cv::Mat blur_window_cv(const cv::Mat& img_u8, const cv::Rect& win, double sigma) const {
+        const int ksize = (static_cast<int>(std::ceil(6 * sigma)) | 1);
+        const int r = ksize / 2;
+        const cv::Rect padded = (cv::Rect(win.x - r, win.y - r, win.width + 2 * r, win.height + 2 * r)) &
+                                cv::Rect(0, 0, img_u8.cols, img_u8.rows);
+        const cv::Rect inner(win.x - padded.x, win.y - padded.y, win.width, win.height);
+        cv::Mat src, blurred;
+        if (speed_.blur == "cv16") {
+            img_u8(padded).convertTo(src, CV_16U, 256.0);
+        } else {
+            img_u8(padded).convertTo(src, CV_32F, 1.0 / 255.0);
+        }
+        cv::GaussianBlur(src, blurred, cv::Size(ksize, ksize), sigma);
+        const cv::Mat b = blurred(inner);
+        double min_val, max_val;
+        cv::minMaxLoc(b, &min_val, &max_val);
+        cv::Mat out;
+        const double scale = max_val > min_val ? 255.0 / (max_val - min_val) : 0.0;
+        b.convertTo(out, CV_8U, scale, -min_val * scale);
+        return out;
+    }
+
+    // Index into [0, n) with OpenCV's default border (BORDER_REFLECT_101)
+    static int reflect101(int i, int n) {
+        if (n == 1) return 0;
+        while (i < 0 || i >= n) i = i < 0 ? -i : 2 * n - 2 - i;
+        return i;
+    }
+
+    // Separable float Gaussian blur over region, parallel over rows, then [0, 1] normalization over region and
+    // quantization of the window (inside region) to 8 bits. Matches LocalMapScan::blur when region is the image.
+    cv::Mat blur_sep(const cv::Mat& img_u8, const cv::Rect& region, const cv::Rect& win, double sigma) const {
+        const int ksize = (static_cast<int>(std::ceil(6 * sigma)) | 1);
+        const int r = ksize / 2;
+        const cv::Mat kmat = cv::getGaussianKernel(ksize, sigma, CV_32F);
+        const float* k = kmat.ptr<float>();
+        const int W = img_u8.cols;
+        const int H = img_u8.rows;
+        const int threads = speed_.blur_threads > 0 ? speed_.blur_threads : num_threads_;
+        const auto& lut = u8_lut_f();
+
+        // Horizontal pass over every source row the vertical pass reads
+        const int y0 = std::max(0, region.y - r);
+        const int y1 = std::min(H, region.y + region.height + r);
+        const int rw = region.width;
+        tmp_.create(y1 - y0, rw, CV_32F);
+#pragma omp parallel num_threads(threads)
+        {
+            std::vector<float> buf(rw + 2 * r);
+#pragma omp for schedule(static)
+            for (int y = y0; y < y1; ++y) {
+                const uint8_t* src = img_u8.ptr<uint8_t>(y);
+                bool any = false;
+                for (int i = 0; i < rw + 2 * r; ++i) {
+                    const uint8_t v = src[reflect101(region.x - r + i, W)];
+                    any |= v != 0;
+                    buf[i] = lut[v];
+                }
+                float* t = tmp_.ptr<float>(y - y0);
+                std::fill(t, t + rw, 0.0f);
+                if (!any) continue;
+                for (int j = 0; j < ksize; ++j) {
+                    const float kj = k[j];
+                    const float* b = buf.data() + j;
+                    for (int x = 0; x < rw; ++x) t[x] += kj * b[x];
+                }
+            }
+        }
+
+        // Vertical pass with the range of the result
+        blurred_.create(region.height, rw, CV_32F);
+        float min_val = std::numeric_limits<float>::max();
+        float max_val = std::numeric_limits<float>::lowest();
+#pragma omp parallel for num_threads(threads) schedule(static) reduction(min : min_val) reduction(max : max_val)
+        for (int y = 0; y < region.height; ++y) {
+            float* o = blurred_.ptr<float>(y);
+            std::fill(o, o + rw, 0.0f);
+            for (int j = 0; j < ksize; ++j) {
+                const float kj = k[j];
+                const float* t = tmp_.ptr<float>(reflect101(region.y + y + j - r, H) - y0);
+                for (int x = 0; x < rw; ++x) o[x] += kj * t[x];
+            }
+            for (int x = 0; x < rw; ++x) {
+                min_val = std::min(min_val, o[x]);
+                max_val = std::max(max_val, o[x]);
+            }
+        }
+
+        // (v - min) / (max - min) clamped to [0, 1], to 8 bits
+        cv::Mat out(win.height, win.width, CV_8U);
+        const float scale = max_val > min_val ? 255.0f / (max_val - min_val) : 0.0f;
+        const float shift = -min_val * scale;
+#pragma omp parallel for num_threads(threads) schedule(static)
+        for (int y = 0; y < win.height; ++y) {
+            const float* o = blurred_.ptr<float>(win.y - region.y + y) + (win.x - region.x);
+            uint8_t* d = out.ptr<uint8_t>(y);
+            for (int x = 0; x < win.width; ++x) d[x] = cv::saturate_cast<uint8_t>(o[x] * scale + shift);
+        }
+        return out;
+    }
+
+    Result localize_fast(const cv::Mat& img_u8, const cv::Mat& cumul_u8, double res,
+                         const lgmath::se2::Transformation& init_pose, double blur_scale) const {
+        using clock = std::chrono::steady_clock;
+        const auto ms = [](clock::time_point a, clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        Result out;
+        const auto t0 = clock::now();
+
+        const int cx = crop_margin(img_u8.cols, res);
+        const int cy = crop_margin(img_u8.rows, res);
+        const cv::Rect win(cx, cy, img_u8.cols - 2 * cx, img_u8.rows - 2 * cy);
+        cv::Mat local_map;
+        const double sigma = proc_.gauss_blur_sigma * blur_scale;
+        if (speed_.blur == "reference" || (proc_.adaptive_blur && blur_scale == 1.0)) {
+            ba::FrameProcessingOptions proc = proc_;
+            if (blur_scale != 1.0) {
+                proc.adaptive_blur = false;
+                proc.gauss_blur_sigma *= blur_scale;
+            }
+            local_map = ba::LocalMapScan::blur(img_u8, proc)(win);
+        } else if (speed_.blur == "sep") {
+            const cv::Rect region = speed_.blur_full_norm ? cv::Rect(0, 0, img_u8.cols, img_u8.rows) : win;
+            local_map = blur_sep(img_u8, region, win, sigma);
+        } else {
+            local_map = blur_window_cv(img_u8, win, sigma);
+        }
+        const cv::Mat cumul = cumul_u8.empty() ? cv::Mat() : cumul_u8(win);
+        const auto t1 = clock::now();
+
+        // Map voxels within range, as flat arrays
+        const auto keys = map_.get_voxels_in_range(init_pose, proc_.max_dist);
+        const size_t n = keys.size();
+        std::vector<double> vx(n), vy(n), vi(n);
+        for (size_t i = 0; i < n; ++i) {
+            vx[i] = static_cast<double>(keys[i].first) * map_.res();
+            vy[i] = static_cast<double>(keys[i].second) * map_.res();
+            vi[i] = map_.at(keys[i]);
+        }
+        const auto t3 = clock::now();
+
+        const auto& lut = u8_lut();
+        const int W = local_map.cols;
+        const int H = local_map.rows;
+        const double inv_res = 1.0 / res;
+        const double cu = 0.5 * (W - 1);
+        const double cv_ = 0.5 * (H - 1);
+        const double max_r2 = proc_.max_dist * proc_.max_dist;
+        const double meas_var = opt_.meas_std * opt_.meas_std;
+        const double range_var = opt_.range_factor * opt_.range_factor;
+        const bool use_cumul = !cumul.empty();
+        const double cumul_thresh = opt_.cumul_thresh;
+        const double zero_thresh = opt_.zero_thresh;
+        const int threads = speed_.solve_threads > 0 ? speed_.solve_threads : num_threads_;
+
+        lgmath::se3::Transformation pose = init_pose.toSE3();
+        Eigen::Matrix3d& lhs = out.lhs;
+        double prev_cost = 0.0;
+        for (int iter = 0; iter < opt_.max_iterations; ++iter) {
+            const Eigen::Matrix3d Tinv = pose.toSE2().inverse().matrix();
+            const double a00 = Tinv(0, 0), a01 = Tinv(0, 1), a10 = Tinv(1, 0), a11 = Tinv(1, 1);
+            const double b0 = Tinv(0, 2), b1 = Tinv(1, 2);
+
+            // Upper triangle of lhs, rhs, cost, count
+            double h00 = 0, h01 = 0, h02 = 0, h11 = 0, h12 = 0, h22 = 0, g0 = 0, g1 = 0, g2 = 0, cost = 0;
+            int count = 0;
+#pragma omp parallel for num_threads(threads) schedule(static) \
+    reduction(+ : h00, h01, h02, h11, h12, h22, g0, g1, g2, cost, count)
+            for (size_t i = 0; i < n; ++i) {
+                const double px = a00 * vx[i] + a01 * vy[i] + b0;
+                const double py = a10 * vx[i] + a11 * vy[i] + b1;
+                const double range2 = px * px + py * py;
+                if (range2 > max_r2) continue;
+                const double u = py * inv_res + cu;
+                const double v = -px * inv_res + cv_;
+                const double uf = std::floor(u);
+                const double vf = std::floor(v);
+                const int a = static_cast<int>(uf);
+                const int b = static_cast<int>(vf);
+                if (a < 0 || b < 0 || a >= W - 1 || b >= H - 1) continue;
+                const uint8_t* row0 = local_map.ptr<uint8_t>(b);
+                const uint8_t* row1 = local_map.ptr<uint8_t>(b + 1);
+                const double i_ab = lut[row0[a]];
+                if (use_cumul) {
+                    const double c = lut[cumul.ptr<uint8_t>(b)[a]];
+                    if (c > cumul_thresh) continue;
+                    if (i_ab < 0.1 && c > zero_thresh) continue;
+                }
+                const double i_ab1 = lut[row1[a]];
+                const double i_a1b = lut[row0[a + 1]];
+                const double i_a1b1 = lut[row1[a + 1]];
+                const double ut = u - uf;
+                const double vt = v - vf;
+                const double w0 = (1.0 - ut) * (1.0 - vt);
+                const double w1 = (1.0 - ut) * vt;
+                const double w2 = ut * (1.0 - vt);
+                const double w3 = ut * vt;
+                const double inten = w0 * i_ab + w1 * i_ab1 + w2 * i_a1b + w3 * i_a1b1;
+                const double dbdu = (1.0 - vt) * (i_a1b - i_ab) + vt * (i_a1b1 - i_ab1);
+                const double dbdv = (1.0 - ut) * (i_ab1 - i_ab) + ut * (i_a1b1 - i_a1b);
+                const double cov = (w0 * w0 + w1 * w1 + w2 * w2 + w3 * w3) * meas_var + range_var * range2;
+                const double w_sqrt = std::sqrt(1.0 / cov);
+                // Jacobian of the measured intensity w.r.t. the SE(2) pose, negated and weighted
+                const double j0 = dbdv * inv_res * w_sqrt;
+                const double j1 = -dbdu * inv_res * w_sqrt;
+                const double j2 = -(dbdu * px + dbdv * py) * inv_res * w_sqrt;
+                const double err = (vi[i] - inten) * w_sqrt;
+                h00 += j0 * j0; h01 += j0 * j1; h02 += j0 * j2;
+                h11 += j1 * j1; h12 += j1 * j2; h22 += j2 * j2;
+                g0 += j0 * err; g1 += j1 * err; g2 += j2 * err;
+                cost += 0.5 * err * err;
+                ++count;
+            }
+            lhs << h00, h01, h02, h01, h11, h12, h02, h12, h22;
+            const Eigen::Vector3d rhs(g0, g1, g2);
+            out.cost = cost;
+            out.num_voxels = count;
+
+            if (count == 0) {
+                break;
+            }
+            Eigen::LDLT<Eigen::Matrix3d> ldlt(lhs);
+            if (ldlt.info() != Eigen::Success || !ldlt.isPositive()) {
+                break;
+            }
+            const Eigen::Vector3d delta = -opt_.alpha * ldlt.solve(rhs);
+            Eigen::Matrix<double, 6, 1> xi;
+            xi << delta(0), delta(1), 0.0, 0.0, 0.0, delta(2);
+            pose = pose * lgmath::se3::Transformation((-xi).eval());
+            out.iterations = iter + 1;
+
+            if (iter != 0 &&
+                (delta.norm() < opt_.convergence_tol || std::abs(prev_cost - cost) < opt_.convergence_tol)) {
+                break;
+            }
+            prev_cost = cost;
+        }
+        const auto t4 = clock::now();
+
+        out.pose = pose.toSE2();
+        out.times.blur = ms(t0, t1);
+        out.times.voxels = ms(t1, t3);
+        out.times.solve = ms(t3, t4);
+        out.times.total = ms(t0, t4);
+        return out;
+    }
+
+    static const std::array<float, 256>& u8_lut_f() {
+        static const std::array<float, 256> lut = [] {
+            std::array<float, 256> v;
+            for (int i = 0; i < 256; ++i) v[i] = static_cast<float>(u8_lut()[i]);
+            return v;
+        }();
+        return lut;
+    }
+
+    // 8-bit to [0, 1], as LocalMapScan converts
+    static const std::array<double, 256>& u8_lut() {
+        static const std::array<double, 256> lut = [] {
+            cv::Mat in(1, 256, CV_8U);
+            for (int i = 0; i < 256; ++i) in.at<uint8_t>(0, i) = static_cast<uint8_t>(i);
+            cv::Mat f;
+            in.convertTo(f, CV_32F, 1.0 / 255.0);
+            std::array<double, 256> v;
+            for (int i = 0; i < 256; ++i) v[i] = static_cast<double>(f.at<float>(0, i));
+            return v;
+        }();
+        return lut;
+    }
+
     const ba::VoxelMap& map_;
     ba::FrameProcessingOptions proc_;
     ba::OptimizationOptions opt_;
     int num_threads_;
+    SpeedOptions speed_;
+    mutable cv::Mat tmp_;      // sep blur buffers, kept between frames
+    mutable cv::Mat blurred_;
 };
 
 }  // namespace drl

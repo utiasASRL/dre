@@ -46,7 +46,7 @@ public:
         voxel_map_.load_from_file(map_path_);
         RCLCPP_INFO(get_logger(), "Voxel map loaded: %zu voxels, built from '%s'",
                     voxel_map_.size(), voxel_map_.sequence_id().c_str());
-        localizer_ = std::make_unique<drl::Localizer>(voxel_map_, proc_opts_, opt_opts_, num_threads_);
+        localizer_ = std::make_unique<drl::Localizer>(voxel_map_, proc_opts_, opt_opts_, num_threads_, speed_opts_);
 
         estimate_pub_ = create_publisher<dre::msg::DRLEstimate>("/drl_estimate", 10);
 
@@ -59,6 +59,23 @@ public:
 
         rclcpp::QoS pose_qos(10);
         pose_qos.transient_local();
+        // Publish times (source timestamps) of the radar scans and DRO outputs, for end-to-end latency
+        radar_info_sub_ = create_subscription<dre::msg::RadarInfo>(
+            "/dre/radar/info", rclcpp::SensorDataQoS().keep_last(50),
+            [this](const dre::msg::RadarInfo::SharedPtr msg, const rclcpp::MessageInfo& info) {
+                if (pub_times_out_.is_open()) {
+                    pub_times_out_ << "radar," << stamp_to_us(msg->header.stamp) << ","
+                                   << info.get_rmw_message_info().source_timestamp << "\n";
+                }
+            });
+        dro_info_sub_ = create_subscription<InfoMsg>(
+            "/dro_local_map_info", 50, [this](const InfoMsg::SharedPtr msg, const rclcpp::MessageInfo& info) {
+                if (pub_times_out_.is_open()) {
+                    pub_times_out_ << "dro," << stamp_to_us(msg->header.stamp) << ","
+                                   << info.get_rmw_message_info().source_timestamp << "\n";
+                }
+            });
+
         initial_pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
             "/initialpose", pose_qos,
             std::bind(&LocNode::initial_pose_callback, this, std::placeholders::_1));
@@ -98,6 +115,11 @@ private:
         return static_cast<int64_t>(stamp.sec) * 1000000LL + static_cast<int64_t>(stamp.nanosec) / 1000LL;
     }
 
+    static int64_t wall_ns() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
     static cv::Mat to_mat(const ImageMsg& msg) {
         return cv::Mat(msg.height, msg.width, CV_8UC1, const_cast<uint8_t*>(msg.data.data()), msg.step);
     }
@@ -120,6 +142,7 @@ private:
         }
         proc_opts_ = ba::load_frame_processing_options(config["frame_processing"]);
         opt_opts_ = ba::load_optimization_options(config["optimization"]);
+        speed_opts_ = drl::SpeedOptions::load(config["speed"]);
         if (!opt_opts_.use_cumul_thresh) {
             opt_opts_.cumul_thresh = std::numeric_limits<double>::infinity();
             opt_opts_.zero_thresh = std::numeric_limits<double>::infinity();
@@ -142,7 +165,10 @@ private:
         fs::create_directories(dir);
         traj_out_.open(dir / "drl_traj.txt");
         stats_out_.open(dir / "drl_stats.csv");
-        stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms,blur_ms,scan_ms,voxels_ms,solve_ms\n";
+        pub_times_out_.open(dir / "pub_times.csv");
+        pub_times_out_ << "topic,t_us,pub_ns\n";
+        stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms,blur_ms,scan_ms,voxels_ms,solve_ms,"
+                      "cb_start_ns,pub_ns\n";
         std::ofstream(dir / "map_info.txt") << "map_path " << map_path_ << "\n"
                                             << "map_sequence_id " << voxel_map_.sequence_id() << "\n";
         RCLCPP_INFO(get_logger(), "Saving localization results to %s", dir.c_str());
@@ -169,6 +195,7 @@ private:
         if (!has_initial_pose_) {
             return;
         }
+        const int64_t cb_start_ns = wall_ns();
         const auto t_start = std::chrono::steady_clock::now();
         const int64_t t_us = stamp_to_us(info_msg->header.stamp);
 
@@ -212,6 +239,8 @@ private:
         estimate->iterations = iterations;
         estimate->cost = cost;
         estimate_pub_->publish(std::move(estimate));
+        const int64_t pub_ns = wall_ns();
+
 
         const double runtime_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
@@ -220,7 +249,8 @@ private:
             traj_out_.flush();
             stats_out_ << t_us << "," << iterations << "," << std::setprecision(8) << cost << "," << num_voxels << ","
                        << std_dev(0) << "," << std_dev(1) << "," << std_dev(2) << "," << runtime_ms << "," << res.times.blur << ","
-                       << res.times.scan << "," << res.times.voxels << "," << res.times.solve << "\n";
+                       << res.times.scan << "," << res.times.voxels << "," << res.times.solve << "," << cb_start_ns << ","
+                       << pub_ns << "\n";
             stats_out_.flush();
         }
 
@@ -241,6 +271,9 @@ private:
     rclcpp::Publisher<dre::msg::DRLEstimate>::SharedPtr estimate_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr map_path_pub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_pose_sub_;
+    rclcpp::Subscription<dre::msg::RadarInfo>::SharedPtr radar_info_sub_;
+    rclcpp::Subscription<InfoMsg>::SharedPtr dro_info_sub_;
+    std::ofstream pub_times_out_;
     message_filters::Subscriber<ImageMsg> image_sub_;
     message_filters::Subscriber<ImageMsg> cumul_sub_;
     message_filters::Subscriber<InfoMsg> info_sub_;
@@ -248,6 +281,7 @@ private:
     std::shared_ptr<SyncCumul> sync_cumul_;
     ba::VoxelMap voxel_map_{1.0};
     std::unique_ptr<drl::Localizer> localizer_;
+    drl::SpeedOptions speed_opts_;
 
     bool has_initial_pose_ = false;
     lgmath::se2::Transformation initial_pose_;

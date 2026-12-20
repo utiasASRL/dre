@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
 
     ba::VoxelMap map(1.0);
     map.load_from_file(config["map_path"].as<std::string>());
-    const drl::Localizer localizer(map, proc, opt, num_threads);
+    const drl::Localizer localizer(map, proc, opt, num_threads, drl::SpeedOptions::load(config["speed"]));
 
     std::vector<FrameInfo> frames;
     {
