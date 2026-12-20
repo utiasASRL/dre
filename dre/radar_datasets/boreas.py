@@ -117,7 +117,9 @@ class BoreasSequence(RadarSequence):
             df = pd.read_csv(self._file("applanix/imu_raw.csv"))
             times_us = df["GPSTime"].values * 1e6
             gyro = df[["angvel_x", "angvel_y", "angvel_z"]].values
-            T_radar_imu = T_radar_applanix
+            T_applanix_imu = np.eye(4)
+            T_applanix_imu[:3, :3] = np.array([[0,-1,0], [-1,0,0], [0,0,-1]])
+            T_radar_imu = T_radar_applanix @ T_applanix_imu
         return times_us, (T_radar_imu[:3, :3] @ gyro.T).T
 
     def gt_radar_poses(self):
