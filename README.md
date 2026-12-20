@@ -81,7 +81,6 @@ Not started by `mode_launch.py` — run manually alongside a pipeline, or replac
 | Node | Language | Role |
 |------|----------|------|
 | `loc_node` | C++ | Loads a `voxel_map.bin`, aligns each incoming DRO local map against it via direct optimization (seeded by DRO's relative motion), publishes a `DRLEstimate` and saves the trajectory |
-| `drl_bench` | C++ | Offline: localizes recorded local maps (`drl_bench <config_loc.yaml> <frames_dir> <out_dir> [num_threads]`) with the same code as `loc_node`, for timing and comparing settings. `frames_dir` holds `info.csv` (`idx,t_us,x,y,theta,res`, DRO's pose), `init.txt` (`x y yaw` of DRO's origin in the map) and `img_<idx>.png` / `cumul_<idx>.png` |
 | `initial_pose_selector` | Python | Publishes the map pose of DRO's odometry origin, which seeds `loc_node`: the map origin (`init_mode: start`), from a click on the map (`init_mode: selector`) or from ground truth (`init_mode: gt`) |
 | `loc_viz_node` | Python | Visualizes the live scan overlaid on the map plus the current pose estimate |
 
@@ -313,7 +312,7 @@ All YAML config files live under `config/`.
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
 | `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
-| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`), optimization parameters and `speed` (`fast: false` runs the reference implementation; `blur_full_norm: false` normalizes the blurred local map over the area the solve uses only) |
+| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages
