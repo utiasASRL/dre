@@ -82,12 +82,10 @@ public:
 
         open_outputs();
 
-        // Best effort drops a frame on a lost fragment instead of stalling later frames until it is resent
-        const rmw_qos_profile_t image_qos = best_effort_images_ ? rmw_qos_profile_sensor_data : rmw_qos_profile_default;
-        image_sub_.subscribe(this, "/dro_local_map_image", image_qos);
+        image_sub_.subscribe(this, "/dro_local_map_image");
         info_sub_.subscribe(this, "/dro_local_map_info");
         if (opt_opts_.use_cumul_thresh) {
-            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image", image_qos);
+            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image");
             sync_cumul_ = std::make_shared<SyncCumul>(SyncCumulPolicy(10), image_sub_, cumul_sub_, info_sub_);
             sync_cumul_->registerCallback(std::bind(&LocNode::process, this, std::placeholders::_1,
                                                     std::placeholders::_2, std::placeholders::_3));
@@ -145,7 +143,6 @@ private:
         proc_opts_ = ba::load_frame_processing_options(config["frame_processing"]);
         opt_opts_ = ba::load_optimization_options(config["optimization"]);
         speed_opts_ = drl::SpeedOptions::load(config["speed"]);
-        if (config["best_effort_images"]) best_effort_images_ = config["best_effort_images"].as<bool>();
         if (!opt_opts_.use_cumul_thresh) {
             opt_opts_.cumul_thresh = std::numeric_limits<double>::infinity();
             opt_opts_.zero_thresh = std::numeric_limits<double>::infinity();
@@ -304,7 +301,6 @@ private:
     int num_threads_ = 1;
     int init_blur_frames_ = 80;
     double init_blur_scale_ = 3.0;
-    bool best_effort_images_ = false;
     ba::FrameProcessingOptions proc_opts_;
     ba::OptimizationOptions opt_opts_;
 };
