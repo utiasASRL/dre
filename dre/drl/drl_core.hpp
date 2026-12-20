@@ -70,7 +70,11 @@ class Localizer {
 public:
     Localizer(const ba::VoxelMap& map, const ba::FrameProcessingOptions& proc, const ba::OptimizationOptions& opt,
               int num_threads, const SpeedOptions& speed = SpeedOptions())
-        : map_(map), proc_(proc), opt_(opt), num_threads_(num_threads), speed_(speed) {}
+        : map_(map), proc_(proc), opt_(opt), num_threads_(num_threads), speed_(speed) {
+        if (speed_.fast_solve) {
+            build_voxel_index();
+        }
+    }
 
     // Aligns a raw 8-bit DRO local map (and optional cumulative returns) to the map, starting from init_pose.
     // blur_scale widens the Gaussian blur.
@@ -175,6 +179,55 @@ public:
     }
 
 private:
+    // Map voxels sorted by (x, y) index, with the start of each x column, for range queries without hashing
+    void build_voxel_index() {
+        const auto keys = map_.get_sorted_keys();
+        vox_y_.resize(keys.size());
+        vox_val_.resize(keys.size());
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (i == 0 || keys[i].first != keys[i - 1].first) {
+                col_x_.push_back(keys[i].first);
+                col_start_.push_back(i);
+            }
+            vox_y_[i] = keys[i].second;
+            vox_val_[i] = map_.at(keys[i]);
+        }
+        col_start_.push_back(keys.size());
+    }
+
+    // Same voxels, in the same order, as VoxelMap::get_voxels_in_range
+    void voxels_in_range(const lgmath::se2::Transformation& pose, std::vector<double>& vx, std::vector<double>& vy,
+                         std::vector<double>& vi) const {
+        const double res = map_.res();
+        const double max_dist = proc_.max_dist;
+        const Eigen::Matrix3d pose_mat = pose.matrix();
+        const auto center = map_.index(pose_mat(0, 2), pose_mat(1, 2));
+        const int32_t n = static_cast<int32_t>(std::ceil(max_dist / res));
+        const auto inside = [&](int32_t da, int32_t db) {
+            return !(std::sqrt(std::pow(da * res, 2) + std::pow(db * res, 2)) > max_dist);
+        };
+        auto col = std::lower_bound(col_x_.begin(), col_x_.end(), center.first - n);
+        for (; col != col_x_.end() && *col <= center.first + n; ++col) {
+            const int32_t da = *col - center.first;
+            // Largest |db| <= n inside the circle
+            const double rem = max_dist * max_dist - (da * res) * (da * res);
+            int32_t h = rem >= 0.0 ? std::min<int32_t>(n, static_cast<int32_t>(std::floor(std::sqrt(rem) / res))) : -1;
+            while (h + 1 <= n && inside(da, h + 1)) ++h;
+            while (h >= 0 && !inside(da, h)) --h;
+            if (h < 0) continue;
+            const size_t c = static_cast<size_t>(col - col_x_.begin());
+            const auto first = vox_y_.begin() + col_start_[c];
+            const auto last = vox_y_.begin() + col_start_[c + 1];
+            const auto lo = std::lower_bound(first, last, center.second - h);
+            const auto hi = std::upper_bound(lo, last, center.second + h);
+            for (auto it = lo; it != hi; ++it) {
+                vx.push_back(static_cast<double>(*col) * res);
+                vy.push_back(static_cast<double>(*it) * res);
+                vi.push_back(vox_val_[static_cast<size_t>(it - vox_y_.begin())]);
+            }
+        }
+    }
+
     // Pixels dropped on each side of a dimension, as LocalMapScan crops
     int crop_margin(int size, double res) const {
         const double half = std::ceil(proc_.max_dist / res) + 2.0;
@@ -370,14 +423,9 @@ private:
         const auto t1 = clock::now();
 
         // Map voxels within range, as flat arrays
-        const auto keys = map_.get_voxels_in_range(init_pose, proc_.max_dist);
-        const size_t n = keys.size();
-        std::vector<double> vx(n), vy(n), vi(n);
-        for (size_t i = 0; i < n; ++i) {
-            vx[i] = static_cast<double>(keys[i].first) * map_.res();
-            vy[i] = static_cast<double>(keys[i].second) * map_.res();
-            vi[i] = map_.at(keys[i]);
-        }
+        std::vector<double> vx, vy, vi;
+        voxels_in_range(init_pose, vx, vy, vi);
+        const size_t n = vx.size();
         const auto t3 = clock::now();
 
         const auto& lut = u8_lut();
@@ -514,7 +562,11 @@ private:
     ba::OptimizationOptions opt_;
     int num_threads_;
     SpeedOptions speed_;
-    mutable cv::Mat tmp_;      // sep blur buffers, kept between frames
+    std::vector<int32_t> col_x_;     // voxel index: distinct x, ascending
+    std::vector<size_t> col_start_;  // first voxel of each column, plus the end
+    std::vector<int32_t> vox_y_;     // y of every voxel, sorted within its column
+    std::vector<double> vox_val_;
+    mutable cv::Mat tmp_;     // sep blur buffers, kept between frames
     mutable cv::Mat blurred_;
     mutable std::vector<uint8_t> row_nonzero_;
 };
