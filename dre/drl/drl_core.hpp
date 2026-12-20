@@ -50,8 +50,8 @@ struct SpeedOptions {
         o.blur_full_norm = node["blur_full_norm"].as<bool>(o.blur_full_norm);
         o.solve_threads = node["solve_threads"].as<int>(o.solve_threads);
         o.blur_threads = node["blur_threads"].as<int>(o.blur_threads);
-        if (o.blur != "reference" && o.blur != "cv32" && o.blur != "cv16" && o.blur != "sep") {
-            throw std::invalid_argument("speed.blur must be reference, cv32, cv16 or sep");
+        if (o.blur != "reference" && o.blur != "cv32" && o.blur != "cv16" && o.blur != "sep" && o.blur != "bands") {
+            throw std::invalid_argument("speed.blur must be reference, cv32, cv16, sep or bands");
         }
         return o;
     }
@@ -260,6 +260,52 @@ private:
         return out;
     }
 
+    // LocalMapScan::blur split into row bands blurred in parallel by OpenCV (its float GaussianBlur is single
+    // threaded). Each band is converted with kernel-radius halo rows, so it matches a whole-image blur; the
+    // [0, 1] normalization is over region and only the window (inside region) is quantized to 8 bits.
+    cv::Mat blur_bands(const cv::Mat& img_u8, const cv::Rect& region, const cv::Rect& win, double sigma) const {
+        const int ksize = (static_cast<int>(std::ceil(6 * sigma)) | 1);
+        const int r = ksize / 2;
+        const int threads = speed_.blur_threads > 0 ? speed_.blur_threads : num_threads_;
+        const int nbands = std::max(1, std::min(region.height, 2 * threads));
+        // Region plus the halo of columns the horizontal pass reads, within the image
+        const int x0 = std::max(0, region.x - r);
+        const int x1 = std::min(img_u8.cols, region.x + region.width + r);
+        blurred_.create(region.height, region.width, CV_32F);
+        std::vector<float> lo(nbands), hi(nbands);
+#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
+        for (int b = 0; b < nbands; ++b) {
+            const int ya = region.y + region.height * b / nbands;
+            const int yb = region.y + region.height * (b + 1) / nbands;
+            const int h0 = std::max(0, ya - r);
+            const int h1 = std::min(img_u8.rows, yb + r);
+            cv::Mat src, dst;
+            img_u8(cv::Range(h0, h1), cv::Range(x0, x1)).convertTo(src, CV_32F, 1.0 / 255.0);
+            // Rows and columns beyond the halo are those past the image edge, where OpenCV reflects as for
+            // the whole image
+            cv::GaussianBlur(src, dst, cv::Size(ksize, ksize), sigma);
+            const cv::Mat inner = dst(cv::Range(ya - h0, yb - h0), cv::Range(region.x - x0, region.x - x0 + region.width));
+            inner.copyTo(blurred_.rowRange(ya - region.y, yb - region.y));
+            double mn, mx;
+            cv::minMaxIdx(inner, &mn, &mx);
+            lo[b] = static_cast<float>(mn);
+            hi[b] = static_cast<float>(mx);
+        }
+        const float min_val = *std::min_element(lo.begin(), lo.end());
+        const float max_val = *std::max_element(hi.begin(), hi.end());
+
+        cv::Mat out(win.height, win.width, CV_8U);
+        const float scale = max_val > min_val ? 255.0f / (max_val - min_val) : 0.0f;
+        const float shift = -min_val * scale;
+#pragma omp parallel for num_threads(threads) schedule(static)
+        for (int y = 0; y < win.height; ++y) {
+            const float* o = blurred_.ptr<float>(win.y - region.y + y) + (win.x - region.x);
+            uint8_t* d = out.ptr<uint8_t>(y);
+            for (int x = 0; x < win.width; ++x) d[x] = cv::saturate_cast<uint8_t>(o[x] * scale + shift);
+        }
+        return out;
+    }
+
     // Index into [0, n) with OpenCV's default border (BORDER_REFLECT_101)
     static int reflect101(int i, int n) {
         if (n == 1) return 0;
@@ -413,9 +459,10 @@ private:
                 proc.gauss_blur_sigma *= blur_scale;
             }
             local_map = ba::LocalMapScan::blur(img_u8, proc)(win);
-        } else if (speed_.blur == "sep") {
+        } else if (speed_.blur == "sep" || speed_.blur == "bands") {
             const cv::Rect region = speed_.blur_full_norm ? cv::Rect(0, 0, img_u8.cols, img_u8.rows) : win;
-            local_map = blur_sep(img_u8, region, win, sigma);
+            local_map = speed_.blur == "sep" ? blur_sep(img_u8, region, win, sigma)
+                                             : blur_bands(img_u8, region, win, sigma);
         } else {
             local_map = blur_window_cv(img_u8, win, sigma);
         }
