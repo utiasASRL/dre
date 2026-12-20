@@ -211,6 +211,18 @@ endif()
 
 install(TARGETS loc_node DESTINATION lib/${PROJECT_NAME})
 
+# Offline replay of recorded DRL inputs, for timing and A/B tests
+add_executable(drl_bench
+  dre/drl/drl_bench.cpp
+)
+target_link_libraries(drl_bench ba ${OpenCV_LIBS} OpenMP::OpenMP_CXX)
+if(TARGET yaml-cpp::yaml-cpp)
+  target_link_libraries(drl_bench yaml-cpp::yaml-cpp)
+else()
+  target_link_libraries(drl_bench yaml-cpp)
+endif()
+install(TARGETS drl_bench DESTINATION lib/${PROJECT_NAME})
+
 install(PROGRAMS
   dre/drl/loc_viz_node.py
   DESTINATION lib/${PROJECT_NAME}

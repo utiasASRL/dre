@@ -23,6 +23,8 @@
 #include "dre/msg/local_map_info.hpp"
 #include "dre/msg/radar_info.hpp"
 
+#include "drl_core.hpp"
+
 #include <ba/map/voxel_map.hpp>
 #include <ba/scans/local_map_scan.hpp>
 #include <ba/utils/ba_config.hpp>
@@ -44,6 +46,7 @@ public:
         voxel_map_.load_from_file(map_path_);
         RCLCPP_INFO(get_logger(), "Voxel map loaded: %zu voxels, built from '%s'",
                     voxel_map_.size(), voxel_map_.sequence_id().c_str());
+        localizer_ = std::make_unique<drl::Localizer>(voxel_map_, proc_opts_, opt_opts_, num_threads_);
 
         estimate_pub_ = create_publisher<dre::msg::DRLEstimate>("/drl_estimate", 10);
 
@@ -139,7 +142,7 @@ private:
         fs::create_directories(dir);
         traj_out_.open(dir / "drl_traj.txt");
         stats_out_.open(dir / "drl_stats.csv");
-        stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms\n";
+        stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms,blur_ms,scan_ms,voxels_ms,solve_ms\n";
         std::ofstream(dir / "map_info.txt") << "map_path " << map_path_ << "\n"
                                             << "map_sequence_id " << voxel_map_.sequence_id() << "\n";
         RCLCPP_INFO(get_logger(), "Saving localization results to %s", dir.c_str());
@@ -169,94 +172,26 @@ private:
         const auto t_start = std::chrono::steady_clock::now();
         const int64_t t_us = stamp_to_us(info_msg->header.stamp);
 
-        // Wider blur for the first frames, while the initial pose may be far off
-        ba::FrameProcessingOptions proc = proc_opts_;
-        if (frame_count_ < static_cast<uint64_t>(init_blur_frames_)) {
-            proc.adaptive_blur = false;
-            proc.gauss_blur_sigma *= init_blur_scale_;
-        }
-        const cv::Mat local_map = ba::LocalMapScan::blur(to_mat(*img_msg), proc);
         const cv::Mat cumul = cumul_msg ? to_mat(*cumul_msg) : cv::Mat();
-
         const lgmath::se2::Transformation dro_pose = make_pose(info_msg->x, info_msg->y, info_msg->theta);
         const lgmath::se2::Transformation init_pose =
             has_prev_ ? prev_loc_pose_ * (prev_dro_pose_.inverse() * dro_pose) : initial_pose_ * dro_pose;
 
-        ba::LocalMapScan scan(t_us, static_cast<int>(frame_count_), info_msg->resolution, proc_opts_.max_dist,
-                              opt_opts_, init_pose.toSE3(), local_map, cumul);
-
-        // Voxels are fetched once: the pose moves little during the solve
-        const auto voxel_keys = voxel_map_.get_voxels_in_range(init_pose, proc_opts_.max_dist);
-
-        Eigen::Matrix3d lhs = Eigen::Matrix3d::Zero();
-        double cost = 0.0;
-        double prev_cost = 0.0;
-        int num_voxels = 0;
-        int iterations = 0;
-        for (int iter = 0; iter < opt_opts_.max_iterations; ++iter) {
-            Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
-            lhs.setZero();
-            cost = 0.0;
-            num_voxels = 0;
-
-#pragma omp parallel num_threads(num_threads_)
-            {
-                Eigen::Matrix3d lhs_local = Eigen::Matrix3d::Zero();
-                Eigen::Vector3d rhs_local = Eigen::Vector3d::Zero();
-                double cost_local = 0.0;
-                int count_local = 0;
-
-#pragma omp for schedule(static)
-                for (size_t i = 0; i < voxel_keys.size(); ++i) {
-                    const auto& idx = voxel_keys[i];
-                    const double vx = static_cast<double>(idx.first) * voxel_map_.res();
-                    const double vy = static_cast<double>(idx.second) * voxel_map_.res();
-                    const auto meas = scan.interpolate(vx, vy);
-                    if (!meas.has_value()) {
-                        continue;
-                    }
-                    const double w_sqrt = std::sqrt(1.0 / meas->covariance);
-                    const double err = (voxel_map_.at(idx) - meas->intensity) * w_sqrt;
-                    const Eigen::Matrix<double, 1, 3> jac = -meas->jacobian * w_sqrt;
-                    lhs_local += jac.transpose() * jac;
-                    rhs_local += jac.transpose() * err;
-                    cost_local += 0.5 * err * err;
-                    ++count_local;
-                }
-
-#pragma omp critical
-                {
-                    lhs += lhs_local;
-                    rhs += rhs_local;
-                    cost += cost_local;
-                    num_voxels += count_local;
-                }
-            }
-
-            if (num_voxels == 0) {
-                break;
-            }
-            Eigen::LDLT<Eigen::Matrix3d> ldlt(lhs);
-            if (ldlt.info() != Eigen::Success || !ldlt.isPositive()) {
-                break;
-            }
-            const Eigen::Vector3d delta = -opt_opts_.alpha * ldlt.solve(rhs);
-            scan.update_pose(delta);
-            iterations = iter + 1;
-
-            if (iter != 0 && (delta.norm() < opt_opts_.convergence_tol ||
-                              std::abs(prev_cost - cost) < opt_opts_.convergence_tol)) {
-                break;
-            }
-            prev_cost = cost;
-        }
+        // Wider blur for the first frames, while the initial pose may be far off
+        const double blur_scale = frame_count_ < static_cast<uint64_t>(init_blur_frames_) ? init_blur_scale_ : 1.0;
+        const drl::Result res = localizer_->localize(to_mat(*img_msg), cumul, info_msg->resolution, init_pose, t_us,
+                                                     static_cast<int>(frame_count_), blur_scale);
+        const int num_voxels = res.num_voxels;
+        const int iterations = res.iterations;
+        const double cost = res.cost;
+        const Eigen::Matrix3d& lhs = res.lhs;
 
         if (num_voxels == 0) {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                                  "No map voxels overlap the scan at t=%ld; keeping the odometry prediction.", t_us);
         }
 
-        const lgmath::se2::Transformation pose = scan.pose2d();
+        const lgmath::se2::Transformation pose = res.pose;
         prev_loc_pose_ = pose;
         prev_dro_pose_ = dro_pose;
         has_prev_ = true;
@@ -284,7 +219,8 @@ private:
             traj_out_ << t_us << " " << std::setprecision(10) << x << " " << y << " " << theta << "\n";
             traj_out_.flush();
             stats_out_ << t_us << "," << iterations << "," << std::setprecision(8) << cost << "," << num_voxels << ","
-                       << std_dev(0) << "," << std_dev(1) << "," << std_dev(2) << "," << runtime_ms << "\n";
+                       << std_dev(0) << "," << std_dev(1) << "," << std_dev(2) << "," << runtime_ms << "," << res.times.blur << ","
+                       << res.times.scan << "," << res.times.voxels << "," << res.times.solve << "\n";
             stats_out_.flush();
         }
 
@@ -311,6 +247,7 @@ private:
     std::shared_ptr<Sync> sync_;
     std::shared_ptr<SyncCumul> sync_cumul_;
     ba::VoxelMap voxel_map_{1.0};
+    std::unique_ptr<drl::Localizer> localizer_;
 
     bool has_initial_pose_ = false;
     lgmath::se2::Transformation initial_pose_;
