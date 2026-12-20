@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -218,58 +219,111 @@ private:
     cv::Mat blur_sep(const cv::Mat& img_u8, const cv::Rect& region, const cv::Rect& win, double sigma) const {
         const int ksize = (static_cast<int>(std::ceil(6 * sigma)) | 1);
         const int r = ksize / 2;
+        if (ksize > 128) {
+            return blur_window_cv(img_u8, win, sigma);  // wider than the row tables below
+        }
         const cv::Mat kmat = cv::getGaussianKernel(ksize, sigma, CV_32F);
         const float* k = kmat.ptr<float>();
         const int W = img_u8.cols;
         const int H = img_u8.rows;
         const int threads = speed_.blur_threads > 0 ? speed_.blur_threads : num_threads_;
-        const auto& lut = u8_lut_f();
+        const float u8_scale = static_cast<float>(1.0 / 255.0);  // as cv::Mat::convertTo scales
 
         // Horizontal pass over every source row the vertical pass reads
         const int y0 = std::max(0, region.y - r);
         const int y1 = std::min(H, region.y + region.height + r);
         const int rw = region.width;
         tmp_.create(y1 - y0, rw, CV_32F);
+        row_nonzero_.assign(y1 - y0, 0);
 #pragma omp parallel num_threads(threads)
         {
             std::vector<float> buf(rw + 2 * r);
 #pragma omp for schedule(static)
             for (int y = y0; y < y1; ++y) {
                 const uint8_t* src = img_u8.ptr<uint8_t>(y);
+                float* __restrict t = tmp_.ptr<float>(y - y0);
+                const int i0 = region.x - r;
                 bool any = false;
-                for (int i = 0; i < rw + 2 * r; ++i) {
-                    const uint8_t v = src[reflect101(region.x - r + i, W)];
-                    any |= v != 0;
-                    buf[i] = lut[v];
+                if (i0 >= 0 && i0 + rw + 2 * r <= W) {
+                    const uint8_t* __restrict s = src + i0;
+                    float* __restrict bp = buf.data();
+                    unsigned acc = 0;
+                    for (int c = 0; c < rw + 2 * r; ++c) acc |= s[c];
+                    any = acc != 0;
+                    if (any) {
+                        for (int c = 0; c < rw + 2 * r; ++c) bp[c] = static_cast<float>(s[c]) * u8_scale;
+                    }
+                } else {
+                    for (int c = 0; c < rw + 2 * r; ++c) {
+                        const int i = i0 + c;
+                        const uint8_t v = src[(i >= 0 && i < W) ? i : reflect101(i, W)];
+                        any |= v != 0;
+                        buf[c] = static_cast<float>(v) * u8_scale;
+                    }
                 }
-                float* t = tmp_.ptr<float>(y - y0);
-                std::fill(t, t + rw, 0.0f);
-                if (!any) continue;
-                for (int j = 0; j < ksize; ++j) {
+                row_nonzero_[y - y0] = any;
+                if (!any) {
+                    std::fill(t, t + rw, 0.0f);
+                    continue;
+                }
+                // Symmetric kernel: mirrored taps are added before weighting
+                const float* __restrict b = buf.data();
+                for (int x = 0; x < rw; ++x) t[x] = k[r] * b[x + r];
+                for (int j = 0; j < r; ++j) {
                     const float kj = k[j];
-                    const float* b = buf.data() + j;
-                    for (int x = 0; x < rw; ++x) t[x] += kj * b[x];
+                    const float* __restrict bl = b + j;
+                    const float* __restrict br = b + 2 * r - j;
+                    for (int x = 0; x < rw; ++x) t[x] += kj * (bl[x] + br[x]);
                 }
             }
         }
 
-        // Vertical pass with the range of the result
+        // Vertical pass, kRows output rows per sweep over their input rows so each input row is read once per
+        // sweep, in strips that keep the accumulators in L1; tracks the range of the result
+        constexpr int kRows = 4;
+        constexpr int kStrip = 512;
         blurred_.create(region.height, rw, CV_32F);
         float min_val = std::numeric_limits<float>::max();
         float max_val = std::numeric_limits<float>::lowest();
+        const int nblocks = (region.height + kRows - 1) / kRows;
 #pragma omp parallel for num_threads(threads) schedule(static) reduction(min : min_val) reduction(max : max_val)
-        for (int y = 0; y < region.height; ++y) {
-            float* o = blurred_.ptr<float>(y);
-            std::fill(o, o + rw, 0.0f);
-            for (int j = 0; j < ksize; ++j) {
-                const float kj = k[j];
-                const float* t = tmp_.ptr<float>(reflect101(region.y + y + j - r, H) - y0);
-                for (int x = 0; x < rw; ++x) o[x] += kj * t[x];
+        for (int blk = 0; blk < nblocks; ++blk) {
+            const int ya = blk * kRows;
+            const int nr = std::min(kRows, region.height - ya);
+            // Input row i of the sweep feeds output row m with weight k[i - m]
+            const int nin = nr + ksize - 1;
+            const float* in_rows[kRows + 128];
+            bool in_nz[kRows + 128];
+            for (int i = 0; i < nin; ++i) {
+                const int ri = reflect101(region.y + ya + i - r, H) - y0;
+                in_rows[i] = tmp_.ptr<float>(ri);
+                in_nz[i] = row_nonzero_[ri];
             }
-            for (int x = 0; x < rw; ++x) {
-                min_val = std::min(min_val, o[x]);
-                max_val = std::max(max_val, o[x]);
+            for (int x0 = 0; x0 < rw; x0 += kStrip) {
+                const int len = std::min(kStrip, rw - x0);
+                float acc[kRows][kStrip];
+                for (int m = 0; m < nr; ++m) std::fill(acc[m], acc[m] + len, 0.0f);
+                for (int i = 0; i < nin; ++i) {
+                    if (!in_nz[i]) continue;
+                    const float* __restrict t = in_rows[i] + x0;
+                    for (int m = 0; m < nr; ++m) {
+                        const int j = i - m;
+                        if (j < 0 || j >= ksize) continue;
+                        const float kj = k[j];
+                        float* __restrict am = acc[m];
+                        for (int x = 0; x < len; ++x) am[x] += kj * t[x];
+                    }
+                }
+                for (int m = 0; m < nr; ++m) {
+                    std::copy(acc[m], acc[m] + len, blurred_.ptr<float>(ya + m) + x0);
+                }
             }
+            double blo, bhi;
+            cv::minMaxIdx(blurred_.rowRange(ya, ya + nr), &blo, &bhi);
+            const float lo = static_cast<float>(blo);
+            const float hi = static_cast<float>(bhi);
+            min_val = std::min(min_val, lo);
+            max_val = std::max(max_val, hi);
         }
 
         // (v - min) / (max - min) clamped to [0, 1], to 8 bits
@@ -462,6 +516,7 @@ private:
     SpeedOptions speed_;
     mutable cv::Mat tmp_;      // sep blur buffers, kept between frames
     mutable cv::Mat blurred_;
+    mutable std::vector<uint8_t> row_nonzero_;
 };
 
 }  // namespace drl
