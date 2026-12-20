@@ -81,6 +81,7 @@ Not started by `mode_launch.py` — run manually alongside a pipeline, or replac
 | Node | Language | Role |
 |------|----------|------|
 | `loc_node` | C++ | Loads a `voxel_map.bin`, aligns each incoming DRO local map against it via direct optimization (seeded by DRO's relative motion), publishes a `DRLEstimate` and saves the trajectory |
+| `drl_bench` | C++ | Offline: localizes recorded local maps (`drl_bench <config_loc.yaml> <frames_dir> <out_dir> [num_threads]`) with the same code as `loc_node`, for timing and comparing settings. `frames_dir` holds `info.csv` (`idx,t_us,x,y,theta,res`, DRO's pose), `init.txt` (`x y yaw` of DRO's origin in the map) and `img_<idx>.png` / `cumul_<idx>.png` |
 | `initial_pose_selector` | Python | Publishes the map pose of DRO's odometry origin, which seeds `loc_node`: the map origin (`init_mode: start`), from a click on the map (`init_mode: selector`) or from ground truth (`init_mode: gt`) |
 | `loc_viz_node` | Python | Visualizes the live scan overlaid on the map plus the current pose estimate |
 
@@ -308,7 +309,7 @@ All YAML config files live under `config/`.
 | `config_registration.yaml` | `registration_node` | `lowe_ratio`, `ransac_thr`, `max_img_size`, `use_gpu_if_available` |
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
-| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
+| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`), optimization parameters and `speed` (`fast: false` runs the reference implementation; `blur_full_norm: false` normalizes the blurred local map over the area the solve uses only) and `best_effort_images` (receive the local map images best effort, dropping a frame instead of waiting for a lost one to be resent) |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages
@@ -332,7 +333,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
-- `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations and runtime per frame) and `map_info.txt` (the map localized against): written by `loc_node`.
+- `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations, runtime per frame and per stage, and the wall times in ns at which the callback started and the estimate was published), `pub_times.csv` (wall times in ns at which each radar scan and DRO local map was published and was received, for end-to-end latency) and `map_info.txt` (the map localized against): written by `loc_node`.
 
 `dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. It also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
 

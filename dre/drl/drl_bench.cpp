@@ -1,5 +1,5 @@
-// Replays recorded DRL inputs through drl::Localizer, chaining frames as loc_node does, and logs
-// the trajectory and per-stage timings.
+// Localizes recorded local maps frame by frame, each seeded from the previous estimate moved by the odometry,
+// and logs the trajectory and per-stage timings.
 //
 // Usage: drl_bench <config_loc.yaml> <frames_dir> <out_dir> [num_threads]
 // frames_dir holds info.csv (idx,t_us,x,y,theta,res), init.txt (x y yaw), img_<idx>.png, cumul_<idx>.png.

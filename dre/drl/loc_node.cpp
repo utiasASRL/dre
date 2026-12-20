@@ -65,14 +65,14 @@ public:
             [this](const dre::msg::RadarInfo::SharedPtr msg, const rclcpp::MessageInfo& info) {
                 if (pub_times_out_.is_open()) {
                     pub_times_out_ << "radar," << stamp_to_us(msg->header.stamp) << ","
-                                   << info.get_rmw_message_info().source_timestamp << "\n";
+                                   << info.get_rmw_message_info().source_timestamp << "," << wall_ns() << "\n";
                 }
             });
         dro_info_sub_ = create_subscription<InfoMsg>(
             "/dro_local_map_info", 50, [this](const InfoMsg::SharedPtr msg, const rclcpp::MessageInfo& info) {
                 if (pub_times_out_.is_open()) {
                     pub_times_out_ << "dro," << stamp_to_us(msg->header.stamp) << ","
-                                   << info.get_rmw_message_info().source_timestamp << "\n";
+                                   << info.get_rmw_message_info().source_timestamp << "," << wall_ns() << "\n";
                 }
             });
 
@@ -82,10 +82,12 @@ public:
 
         open_outputs();
 
-        image_sub_.subscribe(this, "/dro_local_map_image");
+        // Best effort drops a frame on a lost fragment instead of stalling later frames until it is resent
+        const rmw_qos_profile_t image_qos = best_effort_images_ ? rmw_qos_profile_sensor_data : rmw_qos_profile_default;
+        image_sub_.subscribe(this, "/dro_local_map_image", image_qos);
         info_sub_.subscribe(this, "/dro_local_map_info");
         if (opt_opts_.use_cumul_thresh) {
-            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image");
+            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image", image_qos);
             sync_cumul_ = std::make_shared<SyncCumul>(SyncCumulPolicy(10), image_sub_, cumul_sub_, info_sub_);
             sync_cumul_->registerCallback(std::bind(&LocNode::process, this, std::placeholders::_1,
                                                     std::placeholders::_2, std::placeholders::_3));
@@ -143,6 +145,7 @@ private:
         proc_opts_ = ba::load_frame_processing_options(config["frame_processing"]);
         opt_opts_ = ba::load_optimization_options(config["optimization"]);
         speed_opts_ = drl::SpeedOptions::load(config["speed"]);
+        if (config["best_effort_images"]) best_effort_images_ = config["best_effort_images"].as<bool>();
         if (!opt_opts_.use_cumul_thresh) {
             opt_opts_.cumul_thresh = std::numeric_limits<double>::infinity();
             opt_opts_.zero_thresh = std::numeric_limits<double>::infinity();
@@ -166,7 +169,7 @@ private:
         traj_out_.open(dir / "drl_traj.txt");
         stats_out_.open(dir / "drl_stats.csv");
         pub_times_out_.open(dir / "pub_times.csv");
-        pub_times_out_ << "topic,t_us,pub_ns\n";
+        pub_times_out_ << "topic,t_us,pub_ns,take_ns\n";
         stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms,blur_ms,scan_ms,voxels_ms,solve_ms,"
                       "cb_start_ns,pub_ns\n";
         std::ofstream(dir / "map_info.txt") << "map_path " << map_path_ << "\n"
@@ -301,6 +304,7 @@ private:
     int num_threads_ = 1;
     int init_blur_frames_ = 80;
     double init_blur_scale_ = 3.0;
+    bool best_effort_images_ = false;
     ba::FrameProcessingOptions proc_opts_;
     ba::OptimizationOptions opt_opts_;
 };
