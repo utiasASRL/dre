@@ -160,6 +160,7 @@ ros2 launch dre mode_launch.py mode:=mapping
 | `mode` | `dro` | Which pipeline to run: `dro`, `pogo`, `mapping`, or `localization` (see `mode_node.py`'s `MODE_TABLE`) |
 | `headless` | `false` | If `true`, skip RViz for the chosen mode |
 | `save_ba_inputs` | `false` | If `true`, DRO also saves the local maps, their poses and cumulative returns used by offline Dr-BA (see below) |
+| `dds_profile` | `config/fastdds_shm.xml` | Fast DDS profile of the launched nodes, set as `FASTRTPS_DEFAULT_PROFILES_FILE` (the per-pipeline launch files take it too) |
 
 | Mode | Nodes started | Use case |
 |------|---------------|----------|
@@ -167,6 +168,8 @@ ros2 launch dre mode_launch.py mode:=mapping
 | `pogo` | `dro_node`, `raplace_node`, `registration_node`, `pogo_node` + RViz | Dr-PoGO pipeline (odometry + loop closure + pose graph, no mapping) |
 | `mapping` | All of the above plus `mapping_node`, `map_viz_node` | Full online pipeline: odometry, loop closure, pose graph, and live voxel-map building |
 | `localization` | `dro_node`, `loc_node`, `initial_pose_selector`, `loc_viz_node`, `map_viz_node` + RViz | Localize live DRO output against a voxel map built in a previous run (DRL) |
+
+**Transport:** DRO publishes two 2401×2401 images per frame (local map and cumulative returns, 5.8 MB each). With Fast DDS's default shared-memory settings, or over UDP, these are split into fragments, and a lost fragment holds back delivery of the following frames until it is resent: on long live runs `loc_node` then receives the local maps in bursts, up to ~2 s late. `config/fastdds_shm.xml` gives shared memory room for whole images and keeps UDP on localhost; with it, local maps reach `loc_node` ~1 ms after being published. The launch files set it for the nodes they start; give it to `dataset_player` too when replaying at a real-time rate (`export FASTRTPS_DEFAULT_PROFILES_FILE=$(ros2 pkg prefix dre)/share/dre/config/fastdds_shm.xml`).
 
 `mode_node` also publishes the active mode (latched) on `/operational_mode`, which nodes that behave differently per mode (e.g. `raplace_node`, querying vs. inserting into its history) read to know what's going on around them.
 
@@ -308,6 +311,7 @@ All YAML config files live under `config/`.
 | `config_registration.yaml` | `registration_node` | `lowe_ratio`, `ransac_thr`, `max_img_size`, `use_gpu_if_available` |
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
+| `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
 | `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
@@ -332,7 +336,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
-- `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations and runtime per frame) and `map_info.txt` (the map localized against): written by `loc_node`.
+- `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations, runtime per frame and per stage, and the wall times in ns at which the callback started and the estimate was published), `pub_times.csv` (wall times in ns at which each radar scan and DRO local map was published and was received, for end-to-end latency) and `map_info.txt` (the map localized against): written by `loc_node`.
 
 `dr_ba` writes `output/ba/<sequence_id>/`: `voxel_map.bin`, `ba_traj.txt` (keyframe trajectory, `timestamp(us) x y theta`), `cost_history.csv` (one row per cost evaluation: `evaluation,cost,accepted,alpha,step_norm`; rejected evaluations are undone and retried with a smaller `alpha`) and a copy of its config. It also writes `voxel_map.png` and `cost_history.png`, which `dre/ba/plot_voxel_map.py <dir>` and `dre/ba/plot_cost_history.py <dir>` can redo.
 

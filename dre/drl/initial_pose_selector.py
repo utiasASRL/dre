@@ -371,8 +371,9 @@ class InitialPoseSelectorNode(Node):
         )
 
     def load_config(self):
-        """Load configuration from config_loc.yaml in the installed package share dir."""
-        config_file = get_package_share_directory("dre") + "/config/config_loc.yaml"
+        """Load the config_file parameter's config, by default config_loc.yaml in the installed package share dir."""
+        default = get_package_share_directory("dre") + "/config/config_loc.yaml"
+        config_file = self.declare_parameter("config_file", default).value or default
 
         self.get_logger().info(f"Reading from config file: {config_file}")
         with open(config_file, "r") as f:

@@ -100,6 +100,13 @@ class DatasetPlayerNode(Node):
             keep = self.imu_timestamps <= scan_stamps[num_frames - 1] + 1.5e6
             self.imu_timestamps = self.imu_timestamps[keep]
             self.imu_gyr = self.imu_gyr[keep]
+        # Start the IMU shortly before the first scan played: a long lead-in (the Applanix IMU
+        # of the original Boreas starts ~20 s before the radar, or any --start_frame) would go
+        # out as one burst larger than the IMU queues, and lost IMU leaves dro_node without gyro
+        # (the scan stamp is mid-scan: 1 s before it is well before the scan's first azimuth)
+        keep = self.imu_timestamps >= scan_stamps[next_radar_idx] - 1.0e6
+        self.imu_timestamps = self.imu_timestamps[keep]
+        self.imu_gyr = self.imu_gyr[keep]
         self.num_frames = num_frames
         self.prefetch_depth = max(1, prefetch_depth)
         self.prefetch_pool = ThreadPoolExecutor(max_workers=max(1, prefetch_threads),
@@ -112,7 +119,9 @@ class DatasetPlayerNode(Node):
         while(self.imu_timestamps[next_imu_idx] < data_time_origin):
             next_imu_idx += 1
 
-        imu_pub = self.create_publisher(Imu, '/dre/imu', 10)
+        # Queue as deep as dro_node's IMU subscription: in offline mode (-r 0) the IMU goes out
+        # in bursts (everything up to 1.5 s past each odometry message)
+        imu_pub = self.create_publisher(Imu, '/dre/imu', 1000)
         radar_image_pub = self.create_publisher(Image, '/dre/radar/image', 10)
         radar_info_pub = self.create_publisher(RadarInfo, '/dre/radar/info', 10)
         bridge = CvBridge()
@@ -167,7 +176,8 @@ class DatasetPlayerNode(Node):
                 next_radar_idx += 1
                 self.next_radar = None   # the next one is picked up once loaded, see loop top
 
-            if(next_imu_idx < len(self.imu_timestamps)) and (elapsed_actual_time > (self.imu_timestamps[next_imu_idx] - data_time_origin)):
+            # Every IMU measurement that is due: one per loop falls behind the scans in offline mode
+            while (next_imu_idx < len(self.imu_timestamps)) and (elapsed_actual_time > (self.imu_timestamps[next_imu_idx] - data_time_origin)):
                 imu_msg = Imu()
                 imu_msg.header.stamp.sec = int(self.imu_timestamps[next_imu_idx] * 1e-6)
                 imu_msg.header.stamp.nanosec = int((self.imu_timestamps[next_imu_idx] % 1e6) * 1e3)
