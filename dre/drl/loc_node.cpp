@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,7 @@
 #include "dre/msg/drl_estimate.hpp"
 #include "dre/msg/local_map_info.hpp"
 #include "dre/msg/radar_info.hpp"
+#include "drtr_submaps.hpp"
 
 #include <ba/map/voxel_map.hpp>
 #include <ba/scans/local_map_scan.hpp>
@@ -56,16 +58,32 @@ struct Result {
 
 class Localizer {
 public:
-    Localizer(const ba::VoxelMap& map, const ba::FrameProcessingOptions& proc, const ba::OptimizationOptions& opt,
+    // map: the voxel map, or nullptr when the voxels are given with each frame
+    Localizer(const ba::VoxelMap* map, const ba::FrameProcessingOptions& proc, const ba::OptimizationOptions& opt,
               int num_threads)
         : map_(map), proc_(proc), opt_(opt), num_threads_(num_threads) {
-        build_voxel_index();
+        if (map_) build_voxel_index();
     }
 
     // Aligns a raw 8-bit DRO local map (and optional cumulative returns) to the map, starting from init_pose.
     // blur_scale widens the Gaussian blur.
     Result localize(const cv::Mat& img_u8, const cv::Mat& cumul_u8, double res,
                     const lgmath::se2::Transformation& init_pose, double blur_scale = 1.0) const {
+        // Voxels are fetched once: the pose moves little during the solve
+        const auto t0 = Clock::now();
+        std::vector<double> vx, vy, vi;
+        voxels_in_range(init_pose, vx, vy, vi);
+        const double voxels_ms = ms(t0, Clock::now());
+        Result out = localize(img_u8, cumul_u8, res, init_pose, vx, vy, vi, blur_scale);
+        out.times.voxels = voxels_ms;
+        out.times.total += voxels_ms;
+        return out;
+    }
+
+    // Same, against the given map voxels (centres vx, vy and intensities vi in the map frame)
+    Result localize(const cv::Mat& img_u8, const cv::Mat& cumul_u8, double res,
+                    const lgmath::se2::Transformation& init_pose, const std::vector<double>& vx,
+                    const std::vector<double>& vy, const std::vector<double>& vi, double blur_scale = 1.0) const {
         Result out;
         const auto t0 = Clock::now();
 
@@ -81,10 +99,6 @@ public:
         }
         const cv::Mat cumul = cumul_u8.empty() ? cv::Mat() : cumul_u8(win);
         const auto t1 = Clock::now();
-
-        // Voxels are fetched once: the pose moves little during the solve
-        std::vector<double> vx, vy, vi;
-        voxels_in_range(init_pose, vx, vy, vi);
         const size_t n = vx.size();
         const auto t2 = Clock::now();
 
@@ -188,7 +202,6 @@ public:
 
         out.pose = pose.toSE2();
         out.times.blur = ms(t0, t1);
-        out.times.voxels = ms(t1, t2);
         out.times.solve = ms(t2, t3);
         out.times.total = ms(t0, t3);
         return out;
@@ -256,7 +269,7 @@ private:
 
     // Map voxels sorted by (x, y) index, with the start of each x column, for range queries without hashing
     void build_voxel_index() {
-        const auto keys = map_.get_sorted_keys();
+        const auto keys = map_->get_sorted_keys();
         vox_y_.resize(keys.size());
         vox_val_.resize(keys.size());
         for (size_t i = 0; i < keys.size(); ++i) {
@@ -265,7 +278,7 @@ private:
                 col_start_.push_back(i);
             }
             vox_y_[i] = keys[i].second;
-            vox_val_[i] = map_.at(keys[i]);
+            vox_val_[i] = map_->at(keys[i]);
         }
         col_start_.push_back(keys.size());
     }
@@ -273,10 +286,10 @@ private:
     // Voxels within max_dist of the pose, in (x, y) order
     void voxels_in_range(const lgmath::se2::Transformation& pose, std::vector<double>& vx, std::vector<double>& vy,
                          std::vector<double>& vi) const {
-        const double res = map_.res();
+        const double res = map_->res();
         const double max_dist = proc_.max_dist;
         const Eigen::Matrix3d pose_mat = pose.matrix();
-        const auto center = map_.index(pose_mat(0, 2), pose_mat(1, 2));
+        const auto center = map_->index(pose_mat(0, 2), pose_mat(1, 2));
         const int32_t n = static_cast<int32_t>(std::ceil(max_dist / res));
         const auto inside = [&](int32_t da, int32_t db) {
             return !(std::sqrt(std::pow(da * res, 2) + std::pow(db * res, 2)) > max_dist);
@@ -317,7 +330,7 @@ private:
         return lut;
     }
 
-    const ba::VoxelMap& map_;
+    const ba::VoxelMap* map_;
     ba::FrameProcessingOptions proc_;
     ba::OptimizationOptions opt_;
     int num_threads_;
@@ -333,17 +346,28 @@ private:
 // Localizes each DRO local map against a voxel map by direct intensity alignment.
 // /initialpose is the map pose of DRO's odometry origin: the first frame starts from it
 // composed with DRO's pose, later frames from the previous estimate moved by DRO's
-// relative motion.
+// relative motion. With map_type submaps (DRTR), the map is a teach run's submap table
+// (map_path: its drtr/ folder) and each frame is aligned to the submap of the teach vertex
+// closest to its predicted pose.
 class LocNode : public rclcpp::Node {
 public:
     LocNode() : Node("loc_node") {
         load_config();
         cv::setNumThreads(num_threads_);
 
-        voxel_map_.load_from_file(map_path_);
-        RCLCPP_INFO(get_logger(), "Voxel map loaded: %zu voxels, built from '%s'",
-                    voxel_map_.size(), voxel_map_.sequence_id().c_str());
-        localizer_ = std::make_unique<drl::Localizer>(voxel_map_, proc_opts_, opt_opts_, num_threads_);
+        if (submaps_) {
+            submap_store_ = std::make_unique<drtr::SubmapStore>(map_path_, submap_opts_);
+            map_sequence_id_ = fs::absolute(fs::path(map_path_)).lexically_normal().parent_path().filename().string();
+            RCLCPP_INFO(get_logger(), "Submap table loaded: %zu vertices, %zu submaps, from '%s'",
+                        submap_store_->vertices().size(), submap_store_->submaps().size(), map_sequence_id_.c_str());
+            localizer_ = std::make_unique<drl::Localizer>(nullptr, proc_opts_, opt_opts_, num_threads_);
+        } else {
+            voxel_map_.load_from_file(map_path_);
+            map_sequence_id_ = voxel_map_.sequence_id();
+            RCLCPP_INFO(get_logger(), "Voxel map loaded: %zu voxels, built from '%s'",
+                        voxel_map_.size(), voxel_map_.sequence_id().c_str());
+            localizer_ = std::make_unique<drl::Localizer>(&voxel_map_, proc_opts_, opt_opts_, num_threads_);
+        }
 
         estimate_pub_ = create_publisher<dre::msg::DRLEstimate>("/drl_estimate", 10);
 
@@ -379,15 +403,19 @@ public:
 
         open_outputs();
 
-        image_sub_.subscribe(this, "/dro_local_map_image");
-        info_sub_.subscribe(this, "/dro_local_map_info");
+        // Deep enough to hold the frames that arrive while the ones received before the
+        // initial pose are localized
+        rmw_qos_profile_t frame_qos = rmw_qos_profile_default;
+        frame_qos.depth = kFrameQueue;
+        image_sub_.subscribe(this, "/dro_local_map_image", frame_qos);
+        info_sub_.subscribe(this, "/dro_local_map_info", frame_qos);
         if (opt_opts_.use_cumul_thresh) {
-            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image");
-            sync_cumul_ = std::make_shared<SyncCumul>(SyncCumulPolicy(10), image_sub_, cumul_sub_, info_sub_);
+            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image", frame_qos);
+            sync_cumul_ = std::make_shared<SyncCumul>(SyncCumulPolicy(kFrameQueue), image_sub_, cumul_sub_, info_sub_);
             sync_cumul_->registerCallback(std::bind(&LocNode::process, this, std::placeholders::_1,
                                                     std::placeholders::_2, std::placeholders::_3));
         } else {
-            sync_ = std::make_shared<Sync>(SyncPolicy(10), image_sub_, info_sub_);
+            sync_ = std::make_shared<Sync>(SyncPolicy(kFrameQueue), image_sub_, info_sub_);
             sync_->registerCallback(std::bind(&LocNode::process_no_cumul, this, std::placeholders::_1,
                                               std::placeholders::_2));
         }
@@ -432,6 +460,21 @@ private:
 
         YAML::Node config = YAML::LoadFile(config_file);
         map_path_ = config["map_path"].as<std::string>();
+        const std::string map_type = config["map_type"].as<std::string>("voxel_map");
+        if (map_type == "submaps") {
+            submaps_ = true;
+            if (const YAML::Node sub = config["submaps"]) {
+                submap_opts_.map_resolution = sub["map_resolution"].as<double>(submap_opts_.map_resolution);
+                submap_opts_.blur_sigma = sub["blur_sigma"].as<double>(submap_opts_.blur_sigma);
+                submap_opts_.local_map_res = sub["local_map_res"].as<double>(submap_opts_.local_map_res);
+                submap_opts_.search_depth = sub["search_depth"].as<int>(submap_opts_.search_depth);
+                submap_opts_.search_back_depth = sub["search_back_depth"].as<int>(submap_opts_.search_back_depth);
+                submap_opts_.angle_weight = sub["angle_weight"].as<double>(submap_opts_.angle_weight);
+                submap_opts_.cache_size = sub["cache_size"].as<size_t>(submap_opts_.cache_size);
+            }
+        } else if (map_type != "voxel_map") {
+            throw std::runtime_error("Unknown map_type '" + map_type + "' (voxel_map or submaps)");
+        }
         num_threads_ = config["num_threads"].as<int>();
         if (config["init_blur"]) {
             init_blur_frames_ = config["init_blur"]["frames"].as<int>(init_blur_frames_);
@@ -465,8 +508,11 @@ private:
         pub_times_out_ << "topic,t_us,pub_ns,take_ns\n";
         stats_out_ << "t_us,iterations,cost,num_voxels,std_x,std_y,std_theta,runtime_ms,blur_ms,voxels_ms,solve_ms,"
                       "cb_start_ns,pub_ns\n";
+        if (submaps_) {
+            drtr_out_.open(dir / "drtr_loc.txt");
+        }
         std::ofstream(dir / "map_info.txt") << "map_path " << map_path_ << "\n"
-                                            << "map_sequence_id " << voxel_map_.sequence_id() << "\n";
+                                            << "map_sequence_id " << map_sequence_id_ << "\n";
         RCLCPP_INFO(get_logger(), "Saving localization results to %s", dir.c_str());
     }
 
@@ -478,8 +524,13 @@ private:
         const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
         initial_pose_ = make_pose(msg->pose.pose.position.x, msg->pose.pose.position.y, yaw);
         has_initial_pose_ = true;
-        RCLCPP_INFO(get_logger(), "Received initial pose: x=%.2f, y=%.2f, yaw=%.2f",
-                    msg->pose.pose.position.x, msg->pose.pose.position.y, yaw);
+        RCLCPP_INFO(get_logger(), "Received initial pose: x=%.2f, y=%.2f, yaw=%.2f; localizing %zu earlier frames",
+                    msg->pose.pose.position.x, msg->pose.pose.position.y, yaw, pending_.size());
+        while (!pending_.empty()) {
+            const Frame f = pending_.front();
+            pending_.pop_front();
+            process(f.img, f.cumul, f.info);
+        }
     }
 
     void process_no_cumul(const ImageMsg::ConstSharedPtr& img_msg, const InfoMsg::ConstSharedPtr& info_msg) {
@@ -489,6 +540,13 @@ private:
     void process(const ImageMsg::ConstSharedPtr& img_msg, const ImageMsg::ConstSharedPtr& cumul_msg,
                  const InfoMsg::ConstSharedPtr& info_msg) {
         if (!has_initial_pose_) {
+            // Kept until the initial pose arrives, then localized in order
+            pending_.push_back({img_msg, cumul_msg, info_msg});
+            if (pending_.size() > kMaxPending) {
+                pending_.pop_front();
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                     "No initial pose yet; dropping the oldest frames received before it.");
+            }
             return;
         }
         const int64_t cb_start_ns = wall_ns();
@@ -502,7 +560,30 @@ private:
 
         // Wider blur for the first frames, while the initial pose may be far off
         const double blur_scale = frame_count_ < static_cast<uint64_t>(init_blur_frames_) ? init_blur_scale_ : 1.0;
-        const drl::Result res = localizer_->localize(to_mat(*img_msg), cumul, info_msg->resolution, init_pose, blur_scale);
+        drl::Result res;
+        size_t trunk = 0;
+        if (submaps_) {
+            // Submap of the trunk vertex, in the map frame
+            const auto vox_t0 = std::chrono::steady_clock::now();
+            trunk = submap_store_->update_trunk(init_pose);
+            const int submap_id = submap_store_->vertices()[trunk].submap;
+            const auto vox = submap_store_->voxels(submap_id);
+            const Eigen::Matrix3d T = submap_store_->submaps()[submap_id].pose.matrix();
+            const size_t n = vox->x.size();
+            std::vector<double> vx(n), vy(n);
+            for (size_t k = 0; k < n; ++k) {
+                vx[k] = T(0, 0) * vox->x[k] + T(0, 1) * vox->y[k] + T(0, 2);
+                vy[k] = T(1, 0) * vox->x[k] + T(1, 1) * vox->y[k] + T(1, 2);
+            }
+            const double voxels_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - vox_t0).count();
+            res = localizer_->localize(to_mat(*img_msg), cumul, info_msg->resolution, init_pose, vx, vy, vox->i,
+                                       blur_scale);
+            res.times.voxels = voxels_ms;
+            res.times.total += voxels_ms;
+        } else {
+            res = localizer_->localize(to_mat(*img_msg), cumul, info_msg->resolution, init_pose, blur_scale);
+        }
         const int num_voxels = res.num_voxels;
         const int iterations = res.iterations;
         const double cost = res.cost;
@@ -548,6 +629,14 @@ private:
                        << pub_ns << "\n";
             stats_out_.flush();
         }
+        if (drtr_out_.is_open()) {
+            // Pose of the scan in the frame of the trunk vertex
+            const auto& vertex = submap_store_->vertices()[trunk];
+            const lgmath::se2::Transformation T_vertex_scan = vertex.pose.inverse() * pose;
+            drtr_out_ << t_us << " " << vertex.t_us << " " << std::setprecision(10) << T_vertex_scan.r_ab_inb()(0)
+                      << " " << T_vertex_scan.r_ab_inb()(1) << " " << T_vertex_scan.vec()(2) << "\n";
+            drtr_out_.flush();
+        }
 
         if (frame_count_ == 0) {
             stats_start_ = std::chrono::steady_clock::now();
@@ -575,9 +664,22 @@ private:
     std::shared_ptr<Sync> sync_;
     std::shared_ptr<SyncCumul> sync_cumul_;
     ba::VoxelMap voxel_map_{1.0};
+    bool submaps_ = false;
+    drtr::SubmapOptions submap_opts_;
+    std::unique_ptr<drtr::SubmapStore> submap_store_;
+    std::string map_sequence_id_;
+    std::ofstream drtr_out_;
     std::unique_ptr<drl::Localizer> localizer_;
 
     bool has_initial_pose_ = false;
+    // Frames received before the initial pose
+    struct Frame {
+        ImageMsg::ConstSharedPtr img, cumul;
+        InfoMsg::ConstSharedPtr info;
+    };
+    static constexpr size_t kMaxPending = 400;
+    static constexpr size_t kFrameQueue = 100;
+    std::deque<Frame> pending_;
     lgmath::se2::Transformation initial_pose_;
     bool has_prev_ = false;
     lgmath::se2::Transformation prev_loc_pose_;

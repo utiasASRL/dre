@@ -1,0 +1,55 @@
+# DRTR (teach and repeat) localization: each frame is aligned to the submap of the closest
+# teach vertex, with the settings of VTR's direct radar localization. Use with DRO's
+# config_dro_boreas_drtr.yaml for both the teach and the repeat runs.
+
+# map_type: voxel_map (map_path: a voxel_map.bin) or submaps (map_path: the drtr/ folder
+# of a teach run made with save_submaps)
+map_type: submaps
+map_path: /path/to/output/poses/<teach_sequence>/drtr
+
+submaps:
+  map_resolution: 1.0   # m, voxel size of the submaps
+  blur_sigma: 3.0       # pixels, Gaussian blur of the teach local maps
+  local_map_res: 0.1    # m / pixel of the teach local maps
+  search_depth: 10      # teach vertices searched ahead of the trunk
+  search_back_depth: 0  # teach vertices searched behind the trunk
+  angle_weight: 7.0     # m / rad, weight of the rotation in the vertex distance
+  cache_size: 8         # submaps kept in memory
+
+# Localization visualization parameters
+loc_viz:
+  scan_res: 0.1
+  scan_display_radius_m: 100.0
+  veh_len: 6.0
+  veh_wid: 3.0
+  zoom_range: 100.0
+  fig_size_px: 400
+  dpi: 100
+
+num_triangles: 10
+num_threads: 8
+
+init_mode: gt
+gt_data_path: /path/to/boreas
+
+init_blur:
+  frames: 0
+  scale: 3.0
+
+frame_processing:
+  max_dist: 1000.0  # m, no range limit: every submap voxel inside the scan is used
+  adaptive_blur: false
+  gauss_blur_sigma: 3.0
+  max_blur_sigma: 15.0
+  min_int_val_tol: 0.5
+  min_percent_nonzero: 0.3
+
+optimization:
+  max_iterations: 25
+  convergence_tol: 1.0e-4
+  alpha: 1.0
+  meas_std: 0.1
+  range_factor: 0.0005
+  use_cumul_thresh: false
+  zero_thresh: 0.2
+  cumul_thresh: 0.9

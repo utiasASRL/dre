@@ -181,9 +181,14 @@ class InitialPoseSelectorNode(Node):
             self.get_logger().info(
                 f"init_mode='gt'. Waiting for DRO to compute its origin from the ground truth in {self.gt_data_path_}")
             try:
-                voxel_map = load_voxel_map(self.map_path_)
-                self.map_seq_ = voxel_map.sequence_id
-                self.map_first_pose_ = voxel_map.poses[0]
+                if os.path.isdir(self.map_path_):
+                    # DRTR submap table (<sequence folder>/drtr/): the map frame is the teach run's DRO frame
+                    self.map_seq_ = os.path.basename(os.path.dirname(os.path.normpath(os.path.abspath(self.map_path_))))
+                    self.map_first_pose_ = np.loadtxt(os.path.join(self.map_path_, "vertices.txt"), ndmin=2)[0, :4]
+                else:
+                    voxel_map = load_voxel_map(self.map_path_)
+                    self.map_seq_ = voxel_map.sequence_id
+                    self.map_first_pose_ = voxel_map.poses[0]
                 self.map_gt_ = load_gt(self.gt_data_path_, self.map_seq_)
             except Exception as e:
                 self.get_logger().error(f"Ground-truth initialization failed: {e}")
