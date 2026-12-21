@@ -286,6 +286,8 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
         dro_params = {"output_path": output_path}
         if args.ba_inputs:
             dro_params["save_ba_inputs"] = "true"
+        if args.submaps:
+            dro_params["save_submaps"] = "true"
         nodes = {"dro": start_node("dro_node", dro_params)}
         if args.mode == "pogo":
             nodes["raplace"] = start_node("raplace_node", {})
@@ -420,6 +422,8 @@ def main():
     parser.add_argument("--ba_inputs", action="store_true",
                         help="Also save the local maps, their poses and cumulative returns "
                              "used by offline Dr-BA (several GB per sequence)")
+    parser.add_argument("--submaps", action="store_true",
+                        help="Also save the DRTR teach vertex and submap table (drtr/ folder)")
     parser.add_argument("--pogo_startup_delay", type=float, default=10.0,
                         help="Seconds to let the pogo-mode nodes start after DRO is ready")
     parser.add_argument("--pogo_settle", type=float, default=60.0,

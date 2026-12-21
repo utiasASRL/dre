@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 import copy
 from dro import Dro, kDefaultDroOpts
+from submap_table import SubmapTable
 import os
 from scipy.spatial.transform import Rotation as R
 from cv_bridge import CvBridge
@@ -176,6 +177,14 @@ class DroNode(Node):
             dro_opts['log']['save_cumulative_image'] = True
             self.get_logger().info("Saving Dr-BA inputs (local maps, odometry_2d, cumulated returns)")
 
+        # Teach-run vertex and submap table for DRTR (submap local maps are only written
+        # separately when the local maps are not all saved)
+        self.declare_parameter('save_submaps', False)
+        self.save_submaps = self.get_parameter('save_submaps').get_parameter_value().bool_value
+        self.submap_table = None
+        if self.save_submaps:
+            self.get_logger().info("Saving the DRTR vertex and submap table")
+
         # Plain copy of the options actually used, saved with each sequence
         self.dro_opts_record = {section: {key: value.tolist() if isinstance(value, np.ndarray) else value
                                           for key, value in values.items()}
@@ -231,6 +240,13 @@ class DroNode(Node):
             if os.path.exists(self.cumulative_return_output_path):
                 os.system('rm -r ' + self.cumulative_return_output_path)
             os.makedirs(self.cumulative_return_output_path)
+
+        if self.save_submaps:
+            self.submap_table = SubmapTable(
+                self.dro_opts['submaps'], self.dro_opts['estimation']['T_axle_radar'],
+                os.path.join(self.seq_output_folder, "drtr"), self.dro.device,
+                png_dir=None if self.dro_opts['log']['save_local_maps'] else os.path.join("drtr", "submap_local_maps"),
+                image_writer=self.image_writer)
 
         # Per-scan diagnostics: number of residuals of each cost and Doppler sectors rejected as outliers
         if self.save_diagnostics:
@@ -542,5 +558,7 @@ if __name__ == '__main__':
         pass
     finally:
         dro_node.image_writer.close()
+        if dro_node.submap_table is not None:
+            dro_node.submap_table.close()
         dro_node.destroy_node()
         rclpy.try_shutdown()

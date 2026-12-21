@@ -70,3 +70,14 @@ solver:
   nb_iter: 25
   cost_tol: 1.0E-3
   step_tol: 1.0E-3
+submaps:
+  # DRTR teach vertex and submap table (dro_node save_submaps / run_batch --submaps): a vertex
+  # every vertex_max_translation m or vertex_max_rotation deg of axle motion; a new submap
+  # when the overlap score with the last submap drops below min_registration_score, or
+  # past max_translation m / max_rotation deg from it
+  vertex_max_translation: 1.0
+  vertex_max_rotation: 10.0
+  min_registration_score: 0.95
+  max_translation: 100.0
+  max_rotation: 90.0
+  blur_sigma: 3.0 # pixels, Gaussian blur of the local maps before scoring

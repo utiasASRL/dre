@@ -3,6 +3,7 @@ import os
 import torch
 import numpy as np
 from dro_motion_models import ConstBodyVelGyro, ConstVelConstW
+from submap_table import kDefaultSubmapOpts
 
 
 kDefaultDroOpts = {
@@ -74,6 +75,8 @@ kDefaultDroOpts = {
         'save_cumulative_image': False,
         'save_diagnostics': False,
     },
+    # Teach-run vertex and submap table for DRTR (written when dro_node's save_submaps is set)
+    'submaps': dict(kDefaultSubmapOpts),
 }
 
 
@@ -1088,7 +1091,8 @@ class Dro():
                                                res, self.alpha, self.step_counter == 0)
 
             # Local map at the scan timestamp
-            local_map = self.localMapImage(self.local_map, stamp_theta).cpu().numpy()
+            local_map_gpu = self.localMapImage(self.local_map, stamp_theta)
+            local_map = local_map_gpu.cpu().numpy()
 
             # Cumulative returns of the scan (only computed when used)
             cumulative = None
@@ -1105,6 +1109,9 @@ class Dro():
                 self.node.writeLocalMap(local_map, xy_theta, stamp)
             if self.save_cumulative_image:
                 self.node.writeCumulativeImage(cumulative, stamp)
+            if self.node.submap_table is not None:
+                self.node.submap_table.step(stamp, xy_theta, local_map_gpu, self.opts['direct']['local_map_res'],
+                                             local_map)
 
 
     # Get the Doppler velocity separately from the odometry step for the tuning of lateral velocity bias

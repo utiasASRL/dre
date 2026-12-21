@@ -87,6 +87,7 @@ install(PROGRAMS
 install(FILES
   dre/dro/dro.py
   dre/dro/dro_motion_models.py
+  dre/dro/submap_table.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

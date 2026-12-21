@@ -227,6 +227,7 @@ By default it replays offline (`-r 0`, no waiting between frames), writes to `ou
 | `--start_frame`, `--nb_frames` | `0`, all | Only replay part of each sequence |
 | `--mode` | `dro` | `dro` runs DRO alone; `pogo` also runs loop closure and the pose graph (Dr-PoGO) |
 | `--ba_inputs` | `false` | Also save the inputs of offline Dr-BA (several GB per sequence) |
+| `--submaps` | `false` | Also save the DRTR teach vertex and submap table (`drtr/`, see step 6) |
 | `--pogo_startup_delay` | `10` | Seconds to let the `pogo`-mode nodes start after DRO is ready |
 | `--pogo_settle` | `60` | Seconds to keep the `pogo`-mode nodes running after the replay, for in-flight loop closures |
 | `-s`, `--sequences` | all | Only run these sequence IDs |
@@ -301,6 +302,14 @@ Each keyframe measures voxels within `max_dist` of it, so only that part of its 
 
 The resulting `voxel_map.bin` can be used for localization (step 4).
 
+### 6. Teach table for DRTR
+
+DRTR (direct radar teach and repeat) localizes each live scan against one teach-run local map instead of a global map. In the teach run, a vertex is created every 1 m or 10° of axle motion; at each vertex, the blurred local map is scored against the last submap's (scaled cross-correlation after undoing the relative pose), and a new submap starts when the score drops below 0.95 (or past 100 m / 90°). DRO writes this table during the run with `dro_node`'s `save_submaps` parameter:
+```bash
+python3 run_batch.py -d /path/to/boreas_data -s <sequence_id> --submaps
+```
+The thresholds are in the `submaps` block of `config_dro.yaml`. The same table can be built afterwards from a run saved with `--ba_inputs`, with `python3 build_submaps.py output/poses/<sequence_id>` (identical to the one written live; `--name` picks another output folder, and the thresholds can be overridden). The table takes about 6 ms per vertex frame on the GPU.
+
 ## Configuration
 
 All YAML config files live under `config/`.
@@ -336,6 +345,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `loop_closures.csv`: Accepted loop closures, as the pose (`x y theta`) of scan `t_j` in the frame of scan `t_i`.
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
+- `drtr/vertices.txt` (`timestamp(us) x y theta submap_id`) and `drtr/submaps.txt` (`submap_id timestamp(us) x y theta png`, the png relative to the sequence folder) (only with `save_submaps`): the DRTR teach vertices and submaps, with DRO's pose of the radar. Each submap's local map is `local_maps/<timestamp>.png` when all local maps are saved, otherwise `drtr/submap_local_maps/<timestamp>.png`.
 - `voxel_map.bin`, `local_maps/`, `cumulated_returns/`: `mapping_node`'s persistent voxel map and the keyframe images backing it.
 - `output/loc/<sequence_id>/drl_traj.txt` (`timestamp(us) x y theta`, in the map frame), `drl_stats.csv` (iterations, cost, voxels used, standard deviations, runtime per frame and per stage, and the wall times in ns at which the callback started and the estimate was published), `pub_times.csv` (wall times in ns at which each radar scan and DRO local map was published and was received, for end-to-end latency) and `map_info.txt` (the map localized against): written by `loc_node`.
 
