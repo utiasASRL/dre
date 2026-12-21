@@ -11,6 +11,7 @@ from typing import List
 import cv2
 cv2.setNumThreads(2)
 import numpy as np
+import torch
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, HistoryPolicy, DurabilityPolicy
@@ -41,6 +42,61 @@ def radon(image: np.ndarray, theta: np.ndarray) -> np.ndarray:
         rotated = cv2.warpAffine(image, rotation, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
         out[:, i] = rotated.sum(axis=0, dtype=np.float64)
     return out
+
+
+# Column sums (n, A) of the rotations of the (n, n) image: OpenCV's warpAffine arithmetic (coordinates in
+# 1/1024 then 1/32 pixel fixed point, bilinear with zero outside), from the per-angle fixed-point terms
+# of the columns (adelta, bdelta) and rows (X0, Y0)
+def rotatedColumnSums(img, X0, Y0, adelta, bdelta):
+    n = img.shape[0]
+    X = (X0.unsqueeze(1) + adelta.unsqueeze(2)) >> 5
+    Y = (Y0.unsqueeze(1) + bdelta.unsqueeze(2)) >> 5
+    xi, yi = X >> 5, Y >> 5
+    fx = (X & 31).float() * (1.0 / 32)
+    fy = (Y & 31).float() * (1.0 / 32)
+    flat = img.reshape(-1)
+
+    def tap(yy, xx):
+        valid = (yy >= 0) & (yy < n) & (xx >= 0) & (xx < n)
+        return torch.where(valid, flat[(yy.clamp(0, n - 1) * n + xx.clamp(0, n - 1)).long()], 0.0)
+
+    rotated = (tap(yi, xi) * ((1 - fx) * (1 - fy)) + tap(yi, xi + 1) * (fx * (1 - fy))
+               + tap(yi + 1, xi) * ((1 - fx) * fy) + tap(yi + 1, xi + 1) * (fx * fy))
+    return rotated.double().sum(dim=2).T
+
+
+class RadonGpu:
+    """Same as radon() (to the summation order), on the GPU."""
+    def __init__(self, theta: np.ndarray) -> None:
+        self.theta = theta
+        self.terms = {}
+        self.column_sums = torch.compile(rotatedColumnSums)
+
+    # Fixed-point terms of warpAffine for an n x n image
+    def fixedPointTerms(self, n: int):
+        center = n // 2
+        idx = np.arange(n)
+        terms = [[], [], [], []]
+        for angle in np.deg2rad(self.theta):
+            cos_a, sin_a = np.cos(angle), np.sin(angle)
+            m = np.array([[cos_a, sin_a, -center * (cos_a + sin_a - 1)],
+                          [-sin_a, cos_a, -center * (cos_a - sin_a - 1)]])
+            terms[0].append(np.rint((m[0, 1] * idx + m[0, 2]) * 1024) + 16)
+            terms[1].append(np.rint((m[1, 1] * idx + m[1, 2]) * 1024) + 16)
+            terms[2].append(np.rint(m[0, 0] * idx * 1024))
+            terms[3].append(np.rint(m[1, 0] * idx * 1024))
+        return [torch.tensor(np.array(t), dtype=torch.int32, device="cuda") for t in terms]
+
+    def __call__(self, image: np.ndarray) -> np.ndarray:
+        image = image.astype(np.float32) / 255.0 if image.dtype == np.uint8 else image.astype(np.float32)
+        n = min(image.shape)
+        r0 = int(np.ceil((image.shape[0] - n) / 2))
+        c0 = int(np.ceil((image.shape[1] - n) / 2))
+        image = np.ascontiguousarray(image[r0:r0 + n, c0:c0 + n])
+        if n not in self.terms:
+            self.terms[n] = self.fixedPointTerms(n)
+        with torch.no_grad():
+            return self.column_sums(torch.from_numpy(image).cuda(), *self.terms[n]).cpu().numpy()
 
 
 @dataclass
@@ -88,6 +144,11 @@ class RaplaceNode(Node):
 
         self.entries: List[MapEntry] = []
         self.theta = np.arange(0, 180)
+        if torch.cuda.is_available():
+            self.radon = RadonGpu(self.theta)
+            self.computeSinofft(np.zeros((self.max_img_size, self.max_img_size), dtype=np.uint8))
+        else:
+            self.radon = lambda image: radon(image, self.theta)
 
         # Behavior branches on /operational_mode (published by mode_node, latched):
         # in "localization" mode, self.entries only ever holds place_candidate
@@ -185,7 +246,7 @@ class RaplaceNode(Node):
             new_height = int(img_u8.shape[0] * scale_factor)
             img_u8 = cv2.resize(img_u8, (self.max_img_size, new_height))
 
-        r = radon(img_u8, self.theta)
+        r = self.radon(img_u8)
         max_r = float(np.max(r))
         if max_r > 1e-8:
             r = r / max_r
