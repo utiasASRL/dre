@@ -70,15 +70,15 @@ def find_sequences(data_dir, requested, dataset):
     return [s for s in available if s in requested]
 
 
-def save_config(output_path):
+def save_config(output_path, dro_config):
     """Copy the DRO config next to the results. When resuming into a folder whose saved
     config differs, the new one is saved alongside (timestamped) rather than replacing it."""
     dest = osp.join(output_path, "config_dro.yaml")
-    if osp.exists(dest) and not filecmp.cmp(dest, DRO_CONFIG, shallow=False):
+    if osp.exists(dest) and not filecmp.cmp(dest, dro_config, shallow=False):
         dest = osp.join(output_path, time.strftime("config_dro_%Y-%m-%d-%H-%M-%S.yaml"))
-        print(f"WARNING: {DRO_CONFIG} differs from the config saved by an earlier run in "
+        print(f"WARNING: {dro_config} differs from the config saved by an earlier run in "
               f"this folder; saving it as {osp.basename(dest)}")
-    shutil.copyfile(DRO_CONFIG, dest)
+    shutil.copyfile(dro_config, dest)
 
 
 def start_node(executable, params):
@@ -283,7 +283,7 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
     # characters, which is exactly the wrong behaviour when diagnosing a wedged run.
     with open(log_path, "w", buffering=1) as log_file:
         ready_event = threading.Event()
-        dro_params = {"output_path": output_path}
+        dro_params = {"output_path": output_path, "config_file": args.dro_config}
         if args.ba_inputs:
             dro_params["save_ba_inputs"] = "true"
         if args.submaps:
@@ -422,6 +422,8 @@ def main():
     parser.add_argument("--ba_inputs", action="store_true",
                         help="Also save the local maps, their poses and cumulative returns "
                              "used by offline Dr-BA (several GB per sequence)")
+    parser.add_argument("--dro_config", default=DRO_CONFIG,
+                        help="DRO config file")
     parser.add_argument("--submaps", action="store_true",
                         help="Also save the DRTR teach vertex and submap table (drtr/ folder)")
     parser.add_argument("--pogo_startup_delay", type=float, default=10.0,
@@ -456,6 +458,7 @@ def main():
 
     data_dir = osp.abspath(osp.expanduser(args.data_dir))
     output_path = osp.abspath(osp.expanduser(args.output_path))
+    args.dro_config = osp.abspath(osp.expanduser(args.dro_config))
     if not osp.isdir(data_dir):
         raise SystemExit(f"Data folder {data_dir} does not exist.")
 
@@ -465,7 +468,7 @@ def main():
 
     log_dir = osp.join(output_path, "logs")
     os.makedirs(log_dir, exist_ok=True)
-    save_config(output_path)
+    save_config(output_path, args.dro_config)
 
     print(f"Running {'Dr-PoGO' if args.mode == 'pogo' else 'DRO'}"
           f"{' (saving Dr-BA inputs)' if args.ba_inputs else ''} on {len(sequences)} "

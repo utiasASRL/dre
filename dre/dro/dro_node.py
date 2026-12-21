@@ -135,9 +135,11 @@ class DroNode(Node):
         self.stats_start_time = None
 
         # Load the config file and populate the DRO options
-        config_file_path = "config/config_dro.yaml"
-        base_path = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        config_file_path = os.path.join(base_path, "share/dre", config_file_path)
+        self.declare_parameter('config_file', '')
+        config_file_path = self.get_parameter('config_file').get_parameter_value().string_value
+        if not config_file_path:
+            base_path = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+            config_file_path = os.path.join(base_path, "share/dre", "config/config_dro.yaml")
         self.get_logger().info(f"Loading DRO configuration from {config_file_path}")
         with open(config_file_path, 'r') as file:
             config = yaml.safe_load(file)
