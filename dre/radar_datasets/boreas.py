@@ -56,11 +56,6 @@ SEQUENCE_GROUPS = {**BOREAS_RT_SEQUENCE_GROUPS, **BOREAS_SEQUENCE_GROUPS}
 SEQUENCE_GROUP = {f"boreas-{s}": g for g, seqs in SEQUENCE_GROUPS.items() for s in seqs}
 
 
-# Axes of the IMU body frame of Boreas' applanix/imu_raw.csv (x forward, y right, z down) in
-# the applanix frame (x right, y forward, z up); fitted against applanix/imu.csv
-R_APPLANIX_IMU_RAW = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
-
-
 class BoreasSequence(RadarSequence):
     """Boreas layout, including sequences converted to it (e.g. MulRan)."""
 
@@ -122,11 +117,9 @@ class BoreasSequence(RadarSequence):
             df = pd.read_csv(self._file("applanix/imu_raw.csv"))
             times_us = df["GPSTime"].values * 1e6
             gyro = df[["angvel_x", "angvel_y", "angvel_z"]].values
-            T_radar_imu = T_radar_applanix.copy()
-            # An Applanix export (with its post-processed imu.csv) has imu_raw.csv in the IMU
-            # body frame; converted sequences (prepare_mulran.py) write it in the applanix frame
-            if os.path.exists(self._file("applanix/imu.csv")):
-                T_radar_imu[:3, :3] = T_radar_imu[:3, :3] @ R_APPLANIX_IMU_RAW
+            T_applanix_imu = np.eye(4)
+            T_applanix_imu[:3, :3] = np.array([[0,-1,0], [-1,0,0], [0,0,-1]])
+            T_radar_imu = T_radar_applanix @ T_applanix_imu
         return times_us, (T_radar_imu[:3, :3] @ gyro.T).T
 
     def gt_radar_poses(self):
