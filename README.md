@@ -228,6 +228,7 @@ By default it replays offline (`-r 0`, no waiting between frames), writes to `ou
 | `--mode` | `dro` | `dro` runs DRO alone; `pogo` also runs loop closure and the pose graph (Dr-PoGO) |
 | `--ba_inputs` | `false` | Also save the inputs of offline Dr-BA (several GB per sequence) |
 | `--submaps` | `false` | Also save the DRTR teach vertex and submap table (`drtr/`, see step 6) |
+| `--dro_config` | `config/config_dro.yaml` | DRO config file |
 | `--pogo_startup_delay` | `10` | Seconds to let the `pogo`-mode nodes start after DRO is ready |
 | `--pogo_settle` | `60` | Seconds to keep the `pogo`-mode nodes running after the replay, for in-flight loop closures |
 | `-s`, `--sequences` | all | Only run these sequence IDs |
@@ -302,13 +303,19 @@ Each keyframe measures voxels within `max_dist` of it, so only that part of its 
 
 The resulting `voxel_map.bin` can be used for localization (step 4).
 
-### 6. Teach table for DRTR
+### 6. Teach and repeat (DRTR)
 
-DRTR (direct radar teach and repeat) localizes each live scan against one teach-run local map instead of a global map. In the teach run, a vertex is created every 1 m or 10° of axle motion; at each vertex, the blurred local map is scored against the last submap's (scaled cross-correlation after undoing the relative pose), and a new submap starts when the score drops below 0.95 (or past 100 m / 90°). DRO writes this table during the run with `dro_node`'s `save_submaps` parameter:
+DRTR (direct radar teach and repeat, as in VTR's direct radar pipeline) localizes each live scan against one teach-run local map instead of a global map. In the teach run, a vertex is created every 1 m or 10° of axle motion; at each vertex, the blurred local map is scored against the last submap's (scaled cross-correlation after undoing the relative pose), and a new submap starts when the score drops below 0.95 (or past 100 m / 90°). DRO writes this table during the run with `dro_node`'s `save_submaps` parameter. Use `config/templates/config_dro_boreas_drtr.yaml` (VTR's local map settings) for both the teach and the repeat runs:
 ```bash
-python3 run_batch.py -d /path/to/boreas_data -s <sequence_id> --submaps
+python3 run_batch.py -d /path/to/boreas_data -s <teach_sequence> --submaps \
+    --dro_config config/templates/config_dro_boreas_drtr.yaml
 ```
 The thresholds are in the `submaps` block of `config_dro.yaml`. The same table can be built afterwards from a run saved with `--ba_inputs`, with `python3 build_submaps.py output/poses/<sequence_id>` (identical to the one written live; `--name` picks another output folder, and the thresholds can be overridden). The table takes about 6 ms per vertex frame on the GPU.
+
+To repeat, run `loc_node` with `config/templates/config_loc_drtr.yaml` (`map_type: submaps`, `map_path` the teach run's `drtr/` folder; `initial_pose_selector`'s `gt` mode takes the teach sequence and start from it) next to a `dro_node` with the same DRO config. Each frame is aligned to the submap of the teach vertex closest to its predicted pose, searched up to 10 vertices ahead of the previous one, with VTR's localization settings (no range limit, no cumulative-return gating). Besides `drl_traj.txt`, `loc_node` writes `drtr_loc.txt` (`t_us vertex_t_us x y theta`: the pose of the scan in the trunk vertex's frame). `drtr_eval.py` scores these as VTR's results are scored, with pyboreas' localization evaluation (errors relative to the trunk vertex, every frame of the repeat needed):
+```bash
+python3 drtr_eval.py output/loc --teach <teach_sequence> --data /path/to/boreas_data [--ref <VTR results>]
+```
 
 ## Configuration
 
@@ -322,7 +329,7 @@ All YAML config files live under `config/`.
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
 | `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
-| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
+| `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_type` (`voxel_map` or DRTR `submaps`), `map_path`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages
