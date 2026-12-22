@@ -41,6 +41,8 @@ DEFAULT_OUTPUT_PATH = osp.join(REPO_ROOT, "output", "poses")
 # --symlink-install)
 DRO_CONFIG = osp.join(REPO_ROOT, "config", "config_dro.yaml")
 POGO_CONFIG = osp.join(REPO_ROOT, "config", "config_pogo.yaml")
+# Large shared-memory segment for the image topics, as in the launch files
+DDS_PROFILE = osp.join(REPO_ROOT, "config", "fastdds_shm.xml")
 
 # dro_node logs this once its (optionally torch-compiled) pipeline is ready to accept
 # data. Starting the player before then just means the first scans get dropped.
@@ -433,6 +435,9 @@ def main():
     parser.add_argument("--stall_timeout", type=float, default=120.0,
                         help="Abort a sequence if no radar frame is processed for this "
                              "many seconds (0 disables the stall watchdog)")
+    parser.add_argument("--dds_profile", default=DDS_PROFILE,
+                        help="Fast DDS profile of the nodes and the player, set as "
+                             "FASTRTPS_DEFAULT_PROFILES_FILE; empty to keep the inherited one")
     parser.add_argument("--no_eval", action="store_true",
                         help="Only run the sequences, don't run evaluate.py afterwards")
     parser.add_argument("--no_progress", action="store_true",
@@ -441,6 +446,9 @@ def main():
                         help="Echo dro_node's and dataset_player's output to the terminal "
                              "as well as the log (replaces the progress readout)")
     args = parser.parse_args()
+    # Inherited by every node and the player started below
+    if args.dds_profile:
+        os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = osp.abspath(osp.expanduser(args.dds_profile))
 
     data_dir = osp.abspath(osp.expanduser(args.data_dir))
     output_path = osp.abspath(osp.expanduser(args.output_path))
@@ -460,6 +468,7 @@ def main():
           f"sequence(s) from {data_dir}")
     print(f"Output: {output_path}")
     print(f"Logs:   {log_dir}")
+    print(f"DDS:    {os.environ.get('FASTRTPS_DEFAULT_PROFILES_FILE', 'Fast DDS defaults')}")
 
     succeeded, failed, skipped = [], [], []
     batch_start = time.time()

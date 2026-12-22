@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# Small thread pools: the default (one thread per core) wastes CPU on small operations and slows
+# the node down when the other nodes run alongside it; set before numpy/torch load to apply
+import os
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ.setdefault(_var, "2")
 import rclpy
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
@@ -18,6 +23,7 @@ from scipy.spatial.transform import Rotation as R
 from cv_bridge import CvBridge
 import pandas as pd
 import cv2
+cv2.setNumThreads(2)
 import time
 import queue
 import threading

@@ -5,6 +5,11 @@ if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)
 endif()
 
+# Optimized by default: an unoptimized build makes the pose-graph solves about 12x slower
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 # Match lgmath's compilation flags to avoid ABI issues
 add_compile_options(-march=native)
 

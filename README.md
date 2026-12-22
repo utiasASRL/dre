@@ -235,6 +235,7 @@ By default it replays offline (`-r 0`, no waiting between frames), writes to `ou
 | `--startup_timeout` | `300` | Seconds to wait for `dro_node` to report it is ready (torch compilation is slow) |
 | `--sequence_timeout` | `7200` | Seconds to wait for one sequence to finish replaying |
 | `--stall_timeout` | `120` | Abort a sequence if no radar frame is processed for this long (`0` disables) |
+| `--dds_profile` | `config/fastdds_shm.xml` | Fast DDS profile of the nodes and the player, set as `FASTRTPS_DEFAULT_PROFILES_FILE` (empty keeps the inherited one) |
 | `--no_eval` | `false` | Run the sequences only, skip `evaluate.py` |
 | `--no_progress` | `false` | Don't print the per-frame progress readout |
 | `-v`, `--verbose` | `false` | Echo `dro_node`'s and `dataset_player`'s output to the terminal as well as the log (replaces the progress readout) |
