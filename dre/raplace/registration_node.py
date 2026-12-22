@@ -444,7 +444,7 @@ class RegistrationNode(Node):
         candidate_path = self.resolvePath(msg.candidate_image_path)
 
         if query_path is None or candidate_path is None:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Skipping candidate q={msg.query_index} c={msg.candidate_index}: image path not found "
                 f"(query='{msg.query_image_path}', candidate='{msg.candidate_image_path}')."
             )
@@ -453,7 +453,7 @@ class RegistrationNode(Node):
         query_features = self.imageFeatures(query_path)
         candidate_features = self.imageFeatures(candidate_path)
         if query_features is None or candidate_features is None:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Skipping candidate q={msg.query_index} c={msg.candidate_index}: failed to read image files."
             )
             return
@@ -582,7 +582,7 @@ class RegistrationNode(Node):
     
     def refineRegistration(self, img_i, img_j, res, reg_result):
             if img_i is None or img_j is None:
-                self.get_logger().warn("Skipping registration due to missing images.")
+                self.get_logger().warning("Skipping registration due to missing images.")
                 return
             img_i = cv2.GaussianBlur(img_i, (5, 5), 0)
             img_j = cv2.GaussianBlur(img_j, (5, 5), 0)

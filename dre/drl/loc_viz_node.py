@@ -102,7 +102,7 @@ class LocVizNode(Node):
             num_triangles = config.get("num_triangles", 10)
             loc_viz_cfg = config.get("loc_viz", {})
         except Exception as e:
-            self.get_logger().warn(f"Failed to load config: {e}. Using defaults.")
+            self.get_logger().warning(f"Failed to load config: {e}. Using defaults.")
             num_triangles = 10
             loc_viz_cfg = {}
             config = {}

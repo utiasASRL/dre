@@ -15,9 +15,10 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <std_msgs/msg/string.hpp>
-#include <message_filters/subscriber.h>
-#include <message_filters/synchronizer.h>
-#include <message_filters/sync_policies/exact_time.h>
+#include "dre/ros_compat.hpp"
+#include <message_filters/subscriber.hpp>
+#include <message_filters/synchronizer.hpp>
+#include <message_filters/sync_policies/exact_time.hpp>
 #include <Eigen/Dense>
 #include <opencv2/opencv.hpp>
 #include <yaml-cpp/yaml.h>
@@ -379,10 +380,10 @@ public:
 
         open_outputs();
 
-        image_sub_.subscribe(this, "/dro_local_map_image");
-        info_sub_.subscribe(this, "/dro_local_map_info");
+        dre::subscribe(image_sub_, this, "/dro_local_map_image");
+        dre::subscribe(info_sub_, this, "/dro_local_map_info");
         if (opt_opts_.use_cumul_thresh) {
-            cumul_sub_.subscribe(this, "/dro_cumulated_returns_image");
+            dre::subscribe(cumul_sub_, this, "/dro_cumulated_returns_image");
             sync_cumul_ = std::make_shared<SyncCumul>(SyncCumulPolicy(10), image_sub_, cumul_sub_, info_sub_);
             sync_cumul_->registerCallback(std::bind(&LocNode::process, this, std::placeholders::_1,
                                                     std::placeholders::_2, std::placeholders::_3));

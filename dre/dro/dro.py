@@ -445,7 +445,7 @@ class Dro():
                 import torch._logging as torch_logging
                 torch_logging.set_logs(recompiles=True, guards=True, dynamic=True)
             except Exception:
-                self.node.get_logger().warn("DRO_COMPILE_DEBUG enabled but torch._logging.set_logs is unavailable")
+                self.node.get_logger().warning("DRO_COMPILE_DEBUG enabled but torch._logging.set_logs is unavailable")
         # Fixed shapes (scan and local map) except for the functions of the sparse points
         self.dopplerImages = torch.compile(dopplerImages)
         self.normalisedIntensity = torch.compile(normalisedIntensity)
@@ -519,7 +519,7 @@ class Dro():
                 # Initialized (warm-up) from the config's resolution, but the scans carry their
                 # own (e.g. a per-sequence calibrated value): everything range-related has to
                 # be rebuilt, or the scans would be read with two different resolutions
-                self.node.get_logger().warn(
+                self.node.get_logger().warning(
                     f"Radar resolution {radar_data['resolution']} differs from the one DRO was "
                     f"initialized with ({self.res}): re-initializing")
                 self.initialize(radar_data)
@@ -555,7 +555,7 @@ class Dro():
             # one scan duration after the beginning of the previous one
             drop = delta_time > 1.5 * scan_duration * 1e-6
             if drop:
-                self.node.get_logger().warn(f"Large time between radar scans detected: {delta_time:.3f}s")
+                self.node.get_logger().warning(f"Large time between radar scans detected: {delta_time:.3f}s")
             scan_t0 = (last_scan_time + scan_duration) if drop else int(timestamps[0])
 
             # Pose at the beginning of the current scan
@@ -777,7 +777,7 @@ class Dro():
             self.use_doppler = self.isDopplerEnabled(radar_data)
 
             if self.use_doppler and (float(self.opts['doppler']['max_range']) < float(self.opts['direct']['max_range'])):
-                self.node.get_logger().warn("Doppler max range is less than direct max range; setting the Doppler max range to the direct max range.")
+                self.node.get_logger().warning("Doppler max range is less than direct max range; setting the Doppler max range to the direct max range.")
                 self.opts['doppler']['max_range'] = self.opts['direct']['max_range']
 
             # Prepare the GP convolutions for the image interlacing

@@ -14,6 +14,7 @@ find_package(OpenCV REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenMP REQUIRED)
 add_subdirectory(deps/unordered_dense)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ament_compat.cmake)
 add_subdirectory(deps/lgmath)
 
 # Library

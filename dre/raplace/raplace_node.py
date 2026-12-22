@@ -375,7 +375,7 @@ class RaplaceNode(Node):
             best_entry, best_score, min_dist = best_match
             self.publishCandidate(query_entry, best_entry, best_score, min_dist, image_msg)
         else:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "Live query received but the place_candidate library is empty "
                 "(chunks not published/received yet?) — skipping."
             )

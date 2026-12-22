@@ -4,9 +4,10 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <builtin_interfaces/msg/time.hpp>
-#include <message_filters/subscriber.h>
-#include <message_filters/synchronizer.h>
-#include <message_filters/sync_policies/exact_time.h>
+#include "dre/ros_compat.hpp"
+#include <message_filters/subscriber.hpp>
+#include <message_filters/synchronizer.hpp>
+#include <message_filters/sync_policies/exact_time.hpp>
 #include <opencv2/opencv.hpp>
 #include <Eigen/Dense>
 #include <algorithm>
@@ -72,9 +73,9 @@ public:
         // (message_filters subscribers use the node's default callback group,
         // which is distinct from timer_group_, so intake still runs while a
         // map recompute is in progress.)
-        image_sub_.subscribe(this, "/dro_local_map_image");
-        cumul_sub_.subscribe(this, "/dro_cumulated_returns_image");
-        info_sub_.subscribe(this, "/dro_local_map_info");
+        dre::subscribe(image_sub_, this, "/dro_local_map_image");
+        dre::subscribe(cumul_sub_, this, "/dro_cumulated_returns_image");
+        dre::subscribe(info_sub_, this, "/dro_local_map_info");
         sync_ = std::make_shared<Synchronizer>(SyncPolicy(10), image_sub_, cumul_sub_, info_sub_);
         sync_->registerCallback(std::bind(&MappingNode::localMapCallback, this,
                                           std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));

@@ -121,10 +121,10 @@ target_include_directories(pogo_node PRIVATE
   ${CERES_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIRS}
 )
-ament_target_dependencies(pogo_node
-  rclcpp
-  nav_msgs
-  geometry_msgs
+target_link_libraries(pogo_node
+  ${rclcpp_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
 )
 target_link_libraries(pogo_node ${PROJECT_NAME}__rosidl_typesupport_cpp)
 
@@ -149,9 +149,16 @@ add_executable(mapping_node
   dre/ba/mapping_node.cpp
 )
 target_include_directories(mapping_node PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/dre/include
   ${EIGEN3_INCLUDE_DIRS}
 )
-ament_target_dependencies(mapping_node rclcpp sensor_msgs std_msgs nav_msgs message_filters)
+target_link_libraries(mapping_node
+  ${rclcpp_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${message_filters_TARGETS}
+)
 target_link_libraries(mapping_node ${PROJECT_NAME}__rosidl_typesupport_cpp ba)
 
 # Link remaining libraries
@@ -178,7 +185,9 @@ install(PROGRAMS
 add_executable(dr_ba
   dre/ba/app/dr_ba.cpp
 )
-ament_target_dependencies(dr_ba ament_index_cpp)
+target_link_libraries(dr_ba
+  ${ament_index_cpp_TARGETS}
+)
 target_link_libraries(dr_ba ba OpenMP::OpenMP_CXX)
 if(TARGET yaml-cpp::yaml-cpp)
   target_link_libraries(dr_ba yaml-cpp::yaml-cpp)
@@ -197,9 +206,17 @@ add_executable(loc_node
   dre/drl/loc_node.cpp
 )
 target_include_directories(loc_node PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/dre/include
   ${EIGEN3_INCLUDE_DIRS}
 )
-ament_target_dependencies(loc_node rclcpp sensor_msgs std_msgs nav_msgs geometry_msgs message_filters)
+target_link_libraries(loc_node
+  ${rclcpp_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${message_filters_TARGETS}
+)
 target_link_libraries(loc_node ${PROJECT_NAME}__rosidl_typesupport_cpp ba)
 
 # Link remaining libraries

@@ -277,7 +277,7 @@ class ModeNode(Node):
         try:
             proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
-            self.get_logger().warn(f"Node '{name}' did not exit in time, killing.")
+            self.get_logger().warning(f"Node '{name}' did not exit in time, killing.")
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except ProcessLookupError:
