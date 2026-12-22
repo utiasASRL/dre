@@ -1,11 +1,15 @@
 # Boreas DRO settings for DRTR teach and repeat: local map alpha and range as in VTR's DRO,
-# which reproduce VTR's submap spacing and registration scores (Industrial 2024-12-05-14-12)
+# which reproduce VTR's submap spacing and registration scores (Industrial 2024-12-05-14-12),
+# and the direct cost and local map built from the GP-smoothed Doppler images
 direct:
   local_map_res: 0.1
   local_map_update_alpha: 0.25
   max_local_map_range: 100.0
   max_range: 70.0
   min_range: 4.0
+  # With Doppler, build the direct cost and the local map from the GP-smoothed
+  # up/down-chirp images instead of the raw scan
+  gp_intensity: true
 doppler:
   max_range: 200.0
   min_range: 4.0
