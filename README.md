@@ -228,6 +228,7 @@ By default it replays offline (`-r 0`, no waiting between frames), writes to `ou
 | `--mode` | `dro` | `dro` runs DRO alone; `pogo` also runs loop closure and the pose graph (Dr-PoGO) |
 | `--ba_inputs` | `false` | Also save the inputs of offline Dr-BA (several GB per sequence) |
 | `--submaps` | `false` | Also build the DRTR teach submaps (`drtr/`, see step 6) with `submap_node` |
+| `--submap_config` | `config/config_submaps.yaml` | Submap config of `--submaps` |
 | `--dro_config` | `config/config_dro.yaml` | DRO config file |
 | `--pogo_startup_delay` | `10` | Seconds to let the `pogo`-mode nodes start after DRO is ready |
 | `--pogo_settle` | `60` | Seconds to keep the `pogo`-mode nodes running after the replay, for in-flight loop closures |
@@ -305,12 +306,12 @@ The resulting `voxel_map.bin` can be used for localization (step 4).
 
 ### 6. Teach and repeat (DRTR)
 
-DRTR (direct radar teach and repeat, as in VTR's direct radar pipeline) localizes each live scan against one teach-run local map instead of a global map. In the teach run, each frame's blurred local map is scored against the last submap's (cosine similarity after undoing the relative pose), and a new submap is made from the frame when the score drops below 0.95 (or past 100 m / 90°). Each submap is a `voxel_map.bin`, the blurred local map sampled on the map's 1 m voxel grid, with its frame's pose; a DRTR map is the folder of them, and a Dr-BA map is the same thing with one file. `submap_node` builds them live from DRO's local maps. Use `config/templates/config_dro_boreas_drtr.yaml` (VTR's local map settings) for both the teach and the repeat runs:
+DRTR (direct radar teach and repeat, as in VTR's direct radar pipeline) localizes each live scan against one teach-run local map instead of a global map. In the teach run, each frame's blurred local map is scored against the last submap's (cosine similarity after undoing the relative pose), and a new submap is made from the frame when the score drops below `min_score` (or past `max_translation` m / `max_rotation` °), set in `config/config_submaps.yaml`. Each submap is a `voxel_map.bin`, the blurred local map sampled on the map's 1 m voxel grid, with its frame's pose; a DRTR map is the folder of them, and a Dr-BA map is the same thing with one file. `submap_node` builds them live from DRO's local maps. Use `config/templates/config_dro_boreas_drtr.yaml` (VTR's local map settings) for both the teach and the repeat runs:
 ```bash
 python3 run_batch.py -d /path/to/boreas_data -s <teach_sequence> --submaps \
     --dro_config config/templates/config_dro_boreas_drtr.yaml
 ```
-The thresholds are `submap_node` parameters (`min_score`, `max_translation`, `max_rotation`, `blur_sigma`, `map_res`). The same submaps can be built afterwards from a run saved with `--ba_inputs`, with `python3 build_submaps.py output/poses/<sequence_id>` (`--poses` takes other poses of the local maps, e.g. Dr-BA's; `--name` picks another output folder, and the thresholds can be overridden).
+`run_batch.py` passes `--submap_config` (default `config/config_submaps.yaml`) to `submap_node` as its `config_file`, and copies it next to the results. The same submaps can be built afterwards from a run saved with `--ba_inputs`, with `python3 build_submaps.py output/poses/<sequence_id>` (`--poses` takes other poses of the local maps, e.g. Dr-BA's; `--name` picks another output folder; `--config` picks the submap config, and each option can be overridden, e.g. `--min_score 0.9`).
 
 To repeat, run `loc_node` with `config/templates/config_loc_drtr.yaml` (`map_path` the teach run's `drtr/` folder; `initial_pose_selector`'s `gt` mode takes the teach sequence and start from it) next to a `dro_node` with the same DRO config. `loc_node` treats every map the same way: each frame is aligned to the voxel map holding the map pose closest to its predicted pose (a submap's pose, or a Dr-BA keyframe), searched within `search_window` poses of the previous one, here with VTR's localization settings (no range limit, no cumulative-return gating). Besides `drl_traj.txt`, `loc_node` writes `rel_loc.txt` (`t_us ref_t_us x y theta`: the pose of the scan in the frame of that reference pose). `drtr_eval.py` scores these as VTR's results are scored, with pyboreas' localization evaluation (errors relative to the reference pose, every frame of the repeat needed), for DRTR and Dr-BA maps alike:
 ```bash
@@ -330,6 +331,7 @@ All YAML config files live under `config/`.
 | `config_mapping.yaml` | `mapping_node` | `voxel_map_resolution`, `max_dist`, keyframe gate (`max_kf_dist`, `max_kf_rot`), intensity noise model, worker-thread throttling (`max_moved_per_update`, `min_moved_per_update`) |
 | `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
 | `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path` (a `voxel_map.bin` or a folder of them), `search_window`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
+| `config_submaps.yaml` | `submap_node`, `build_submaps.py` | DRTR submap creation (`min_score`, `max_translation`, `max_rotation`), blur and voxel size |
 | `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
 
 ## Custom messages

@@ -13,16 +13,21 @@ import os
 import numpy as np
 import torch
 import torch.nn.functional as F
+import yaml
 
 from voxel_map_io import save_voxel_map
 
-kDefaultSubmapOpts = {
-    'min_score': 0.95,
-    'max_translation': 100.0,  # m
-    'max_rotation': 90.0,  # deg
-    'blur_sigma': 3.0,  # pixels, kernel size is (ceil(6 * sigma) | 1)
-    'map_res': 1.0,  # m, voxel size of the submaps
-}
+kSubmapOptKeys = ('min_score', 'max_translation', 'max_rotation', 'blur_sigma', 'map_res')
+
+
+# Submap options from a config file (config/config_submaps.yaml)
+def loadSubmapOpts(path):
+    with open(path) as f:
+        cfg = yaml.safe_load(f) or {}
+    missing = [k for k in kSubmapOptKeys if k not in cfg]
+    if missing:
+        raise KeyError(f"{path} is missing {missing}")
+    return {k: float(cfg[k]) for k in kSubmapOptKeys}
 
 
 # OpenCV's Gaussian kernel for the given sigma
@@ -42,9 +47,8 @@ def relativePose(a, b):
 
 
 class SubmapBuilder:
-    def __init__(self, out_dir, sequence_id, device, opts=None):
-        self.opts = dict(kDefaultSubmapOpts)
-        self.opts.update(opts or {})
+    def __init__(self, out_dir, sequence_id, device, opts):
+        self.opts = opts
         self.out_dir = out_dir
         self.sequence_id = sequence_id
         self.device = device

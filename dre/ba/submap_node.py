@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """ROS2 node: builds the DRTR teach submaps live from DRO's local maps.
 
-Writes <output_path>/<sequence_id>/drtr/<id>.bin (see submap_builder.py). The submap options
-are parameters with the names of kDefaultSubmapOpts.
+Writes <output_path>/<sequence_id>/drtr/<id>.bin (see submap_builder.py), with the options of
+the config_file parameter (config/config_submaps.yaml).
 """
 
 import os
@@ -20,7 +20,7 @@ from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 
 from dre.msg import LocalMapInfo, RadarInfo
-from submap_builder import SubmapBuilder, kDefaultSubmapOpts
+from submap_builder import SubmapBuilder, loadSubmapOpts
 
 # Deep enough that no local map is dropped while a submap is written
 kQueue = 100
@@ -32,7 +32,10 @@ class SubmapNode(Node):
         self.output_path = self.declare_parameter('output_path', '').value
         if not self.output_path:
             raise RuntimeError("Parameter 'output_path' must be set.")
-        self.opts = {k: float(self.declare_parameter(k, v).value) for k, v in kDefaultSubmapOpts.items()}
+        config_file = self.declare_parameter('config_file', '').value
+        if not config_file:
+            raise RuntimeError("Parameter 'config_file' must be set.")
+        self.opts = loadSubmapOpts(config_file)
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.builder = None
         self.sequence_id = None

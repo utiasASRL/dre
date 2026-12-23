@@ -41,6 +41,7 @@ DEFAULT_OUTPUT_PATH = osp.join(REPO_ROOT, "output", "poses")
 # --symlink-install)
 DRO_CONFIG = osp.join(REPO_ROOT, "config", "config_dro.yaml")
 POGO_CONFIG = osp.join(REPO_ROOT, "config", "config_pogo.yaml")
+SUBMAP_CONFIG = osp.join(REPO_ROOT, "config", "config_submaps.yaml")
 # Large shared-memory segment for the image topics, as in the launch files
 DDS_PROFILE = osp.join(REPO_ROOT, "config", "fastdds_shm.xml")
 
@@ -288,7 +289,8 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
             dro_params["save_ba_inputs"] = "true"
         nodes = {"dro": start_node("dro_node", dro_params)}
         if args.submaps:
-            nodes["submaps"] = start_node("submap_node", {"output_path": output_path})
+            nodes["submaps"] = start_node("submap_node", {"config_file": args.submap_config,
+                                                          "output_path": output_path})
         if args.mode == "pogo":
             nodes["raplace"] = start_node("raplace_node", {})
             nodes["registration"] = start_node("registration_node", {})
@@ -429,6 +431,8 @@ def main():
                         help="DRO config file")
     parser.add_argument("--submaps", action="store_true",
                         help="Also build the DRTR teach submaps (drtr/ folder) with submap_node")
+    parser.add_argument("--submap_config", default=SUBMAP_CONFIG,
+                        help="Submap config file of --submaps")
     parser.add_argument("--pogo_startup_delay", type=float, default=10.0,
                         help="Seconds to let the pogo-mode nodes start after DRO is ready")
     parser.add_argument("--pogo_settle", type=float, default=60.0,
@@ -462,6 +466,7 @@ def main():
     data_dir = osp.abspath(osp.expanduser(args.data_dir))
     output_path = osp.abspath(osp.expanduser(args.output_path))
     args.dro_config = osp.abspath(osp.expanduser(args.dro_config))
+    args.submap_config = osp.abspath(osp.expanduser(args.submap_config))
     if not osp.isdir(data_dir):
         raise SystemExit(f"Data folder {data_dir} does not exist.")
 
@@ -472,6 +477,8 @@ def main():
     log_dir = osp.join(output_path, "logs")
     os.makedirs(log_dir, exist_ok=True)
     save_config(output_path, args.dro_config)
+    if args.submaps:
+        shutil.copyfile(args.submap_config, osp.join(output_path, "config_submaps.yaml"))
 
     print(f"Running {'Dr-PoGO' if args.mode == 'pogo' else 'DRO'}"
           f"{' (saving Dr-BA inputs)' if args.ba_inputs else ''} on {len(sequences)} "
