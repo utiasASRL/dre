@@ -7,8 +7,12 @@ Layout (little endian):
   num_voxels x (int32 x, int32 y, double intensity)
 
 Maps are in a radar frame with z down. Viewers show them from above, which flips y and yaw.
+
+A map is one voxel_map.bin or a folder of them (DRTR submaps, all in the same map frame).
 """
 
+import glob
+import os
 import struct
 from typing import List, NamedTuple, Tuple
 
@@ -25,7 +29,42 @@ class VoxelMap(NamedTuple):
     voxels: np.ndarray  # structured array with fields x, y (voxel indices) and intensity
 
 
+def map_files(path):
+    """The voxel_map.bin files of a map: the file itself, or the sorted .bin files of a folder."""
+    if not os.path.isdir(path):
+        return [path]
+    files = sorted(glob.glob(os.path.join(path, "*.bin")))
+    if not files:
+        raise ValueError(f"no .bin file in {path}")
+    return files
+
+
 def load_voxel_map(path) -> VoxelMap:
+    """One voxel map, or the union of a folder's maps: their poses in order and their nonzero
+    voxels, a voxel in several maps keeping the intensity of the first."""
+    maps = [_load_file(f) for f in map_files(path)]
+    if len(maps) == 1:
+        return maps[0]
+    voxels = np.concatenate([m.voxels[m.voxels["intensity"] > 0] for m in maps])
+    keys = voxels["x"].astype(np.int64) << 32 | (voxels["y"].astype(np.int64) & 0xFFFFFFFF)
+    _, first = np.unique(keys, return_index=True)
+    return VoxelMap(maps[0].sequence_id, maps[0].res, [p for m in maps for p in m.poses], voxels[np.sort(first)])
+
+
+def save_voxel_map(path, sequence_id, res, poses, ix, iy, intensity):
+    """Writes a voxel_map.bin: poses as (timestamp_us, x, y, yaw) rows, voxel indices ix, iy."""
+    seq = sequence_id.encode("utf-8")
+    pose_arr = np.array([tuple(p) for p in poses], dtype=POSE_DTYPE)
+    vox = np.empty(len(ix), dtype=VOXEL_DTYPE)
+    vox["x"], vox["y"], vox["intensity"] = ix, iy, intensity
+    with open(path, "wb") as f:
+        f.write(struct.pack("<I", len(seq)) + seq)
+        f.write(struct.pack("<dII", res, len(pose_arr), len(vox)))
+        f.write(pose_arr.tobytes())
+        f.write(vox.tobytes())
+
+
+def _load_file(path) -> VoxelMap:
     with open(path, "rb") as f:
         seq_len, = struct.unpack("<I", _read(f, 4))
         sequence_id = _read(f, seq_len).decode("utf-8")

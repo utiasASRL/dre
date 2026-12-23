@@ -87,7 +87,6 @@ install(PROGRAMS
 install(FILES
   dre/dro/dro.py
   dre/dro/dro_motion_models.py
-  dre/dro/submap_table.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -188,10 +187,17 @@ else()
 endif()
 install(TARGETS dr_ba DESTINATION lib/${PROJECT_NAME})
 
-# Voxel map reader shared by the Python nodes
+# Voxel map reader shared by the Python nodes, and the DRTR submap builder
 install(FILES
   dre/ba/voxel_map_io.py
+  dre/ba/submap_builder.py
   DESTINATION lib/${PROJECT_NAME}
+)
+
+install(PROGRAMS
+  dre/ba/submap_node.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME submap_node
 )
 
 add_executable(loc_node

@@ -11,8 +11,8 @@
 namespace ba {
 
 VoxelMap::VoxelMap(double res) : res_(res) {}
-VoxelMap::VoxelMap(const std::string& filepath) {
-    load_from_file(filepath);
+VoxelMap::VoxelMap(const std::string& filepath, bool load_voxels) {
+    load_from_file(filepath, load_voxels);
 }
 
 VoxelMap::Coord VoxelMap::voxel_to_coord(Index idx) const {
@@ -221,7 +221,7 @@ void VoxelMap::save_to_file(const std::string& filepath) const {
     }
 }
 
-void VoxelMap::load_from_file(const std::string& filepath) {
+void VoxelMap::load_from_file(const std::string& filepath, bool load_voxels) {
     std::ifstream ifs(filepath, std::ios::binary);
     if (!ifs) {
         throw std::runtime_error("Failed to open file for reading: " + filepath);
@@ -265,6 +265,7 @@ void VoxelMap::load_from_file(const std::string& filepath) {
     }
 
     voxels_.clear();
+    if (!load_voxels) return;
     voxels_.reserve(num_voxels);
     for (uint32_t i = 0; i < num_voxels; ++i) {
         int32_t x, y;
@@ -274,8 +275,6 @@ void VoxelMap::load_from_file(const std::string& filepath) {
         read(intensity);
         voxels_[{x, y}] = intensity;
     }
-    std::cout << "Loaded voxel map of sequence '" << sequence_id_ << "' with " << num_poses
-              << " poses and " << num_voxels << " voxels from: " << filepath << std::endl;
 }
 
 bool VoxelMap::contains(Index idx) const { return voxels_.find(idx) != voxels_.end(); }

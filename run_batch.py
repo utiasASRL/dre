@@ -286,9 +286,9 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
         dro_params = {"output_path": output_path, "config_file": args.dro_config}
         if args.ba_inputs:
             dro_params["save_ba_inputs"] = "true"
-        if args.submaps:
-            dro_params["save_submaps"] = "true"
         nodes = {"dro": start_node("dro_node", dro_params)}
+        if args.submaps:
+            nodes["submaps"] = start_node("submap_node", {"output_path": output_path})
         if args.mode == "pogo":
             nodes["raplace"] = start_node("raplace_node", {})
             nodes["registration"] = start_node("registration_node", {})
@@ -366,6 +366,9 @@ def run_sequence(sequence, data_dir, output_path, log_dir, args):
             if args.mode == "pogo":
                 print(f"  Waiting {args.pogo_settle:.0f}s for the last loop closures ...")
                 time.sleep(args.pogo_settle)
+            elif args.submaps:
+                # Lets submap_node take the last local maps
+                time.sleep(5.0)
         finally:
             for name, proc in reversed(list(nodes.items())):
                 stop_process_group(proc, f"{name} node")
@@ -425,7 +428,7 @@ def main():
     parser.add_argument("--dro_config", default=DRO_CONFIG,
                         help="DRO config file")
     parser.add_argument("--submaps", action="store_true",
-                        help="Also save the DRTR teach vertex and submap table (drtr/ folder)")
+                        help="Also build the DRTR teach submaps (drtr/ folder) with submap_node")
     parser.add_argument("--pogo_startup_delay", type=float, default=10.0,
                         help="Seconds to let the pogo-mode nodes start after DRO is ready")
     parser.add_argument("--pogo_settle", type=float, default=60.0,

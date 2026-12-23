@@ -1,20 +1,12 @@
-# DRTR (teach and repeat) localization: each frame is aligned to the submap of the closest
-# teach vertex, with the settings of VTR's direct radar localization. Use with DRO's
-# config_dro_boreas_drtr.yaml for both the teach and the repeat runs.
+# DRTR (teach and repeat) localization: each frame is aligned to the teach submap whose pose
+# is closest to its predicted pose, with the settings of VTR's direct radar localization. Use
+# with DRO's config_dro_boreas_drtr.yaml for both the teach and the repeat runs.
 
-# map_type: voxel_map (map_path: a voxel_map.bin) or submaps (map_path: the drtr/ folder
-# of a teach run made with save_submaps)
-map_type: submaps
+# map_path: the drtr/ folder of a teach run made with submap_node (or a Dr-BA voxel_map.bin)
 map_path: /path/to/output/poses/<teach_sequence>/drtr
 
-submaps:
-  map_resolution: 1.0   # m, voxel size of the submaps
-  blur_sigma: 3.0       # pixels, Gaussian blur of the teach local maps
-  local_map_res: 0.1    # m / pixel of the teach local maps
-  search_depth: 10      # teach vertices searched ahead of the trunk
-  search_back_depth: 0  # teach vertices searched behind the trunk
-  angle_weight: 7.0     # m / rad, weight of the rotation in the vertex distance
-  cache_size: 8         # submaps kept in memory
+search_window: 5   # map poses searched on each side of the last reference pose
+angle_weight: 7.0  # m / rad, weight of the rotation in the pose distance
 
 # Localization visualization parameters
 loc_viz:

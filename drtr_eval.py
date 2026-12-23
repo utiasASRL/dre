@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Evaluate DRTR localization as VTR's teach and repeat results are evaluated.
 
-Each repeat's drtr_loc.txt (loc_node with map_type submaps: live and trunk vertex times,
-and the live radar pose in the vertex's radar frame) is written in VTR's localization
-result format, <out>/<teach>/localization_result/<repeat>.txt, and scored with
-pyboreas' localization evaluation against the ground truth (errors relative to the
-vertex, in the applanix frame), which writes radar-radar/<repeat>-err.txt. Prints the
+Each repeat's rel_loc.txt (loc_node: live and reference map pose times, and the live
+radar pose in the reference pose's radar frame; the reference is a DRTR submap's pose or
+a Dr-BA map's keyframe) is written in VTR's localization result format,
+<out>/<teach>/localization_result/<repeat>.txt, and scored with pyboreas' localization
+evaluation against the ground truth (errors relative to the reference pose, in the
+applanix frame), which writes radar-radar/<repeat>-err.txt. Prints the
 longitudinal, lateral and yaw RMSE of each repeat, and those of a reference folder with
 the same layout (e.g. VTR's) if given.
 
@@ -41,7 +42,7 @@ def rmse(err_file):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    parser.add_argument("runs", help="loc_node output folder (one <repeat>/drtr_loc.txt per repeat)")
+    parser.add_argument("runs", help="loc_node output folder (one <repeat>/rel_loc.txt per repeat)")
     parser.add_argument("--teach", required=True, help="Teach sequence ID")
     parser.add_argument("--data", required=True, help="Folder holding the sequences (ground truth)")
     parser.add_argument("--out", default=None, help="Output folder (default: <runs>/eval)")
@@ -55,12 +56,12 @@ def main():
     out = osp.join(args.out or osp.join(args.runs, "eval"), args.teach, "localization_result")
     err_dir = osp.join(out, "radar-radar")
     os.makedirs(err_dir, exist_ok=True)
-    repeats = sorted(d for d in os.listdir(args.runs) if osp.isfile(osp.join(args.runs, d, "drtr_loc.txt")))
+    repeats = sorted(d for d in os.listdir(args.runs) if osp.isfile(osp.join(args.runs, d, "rel_loc.txt")))
     if not repeats:
-        raise SystemExit(f"No <repeat>/drtr_loc.txt in {args.runs}")
+        raise SystemExit(f"No <repeat>/rel_loc.txt in {args.runs}")
 
     for seq in repeats:
-        d = np.loadtxt(osp.join(args.runs, seq, "drtr_loc.txt"), ndmin=2)
+        d = np.loadtxt(osp.join(args.runs, seq, "rel_loc.txt"), ndmin=2)
         gt_times = np.loadtxt(osp.join(args.data, seq, "applanix", "radar_poses.csv"), delimiter=",",
                               skiprows=1, usecols=0, ndmin=1).astype(np.int64)
         times = d[:, 0].astype(np.int64)
