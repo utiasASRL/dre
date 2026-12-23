@@ -305,7 +305,7 @@ The resulting `voxel_map.bin` can be used for localization (step 4).
 
 ### 6. Teach and repeat (DRTR)
 
-DRTR (direct radar teach and repeat, as in VTR's direct radar pipeline) localizes each live scan against one teach-run local map instead of a global map. In the teach run, a vertex is created every 1 m or 10° of axle motion; at each vertex, the blurred local map is scored against the last submap's (scaled cross-correlation after undoing the relative pose), and a new submap starts when the score drops below 0.95 (or past 100 m / 90°). DRO writes this table during the run with `dro_node`'s `save_submaps` parameter. Use `config/templates/config_dro_boreas_drtr.yaml` (VTR's local map settings) for both the teach and the repeat runs:
+DRTR (direct radar teach and repeat, as in VTR's direct radar pipeline) localizes each live scan against one teach-run local map instead of a global map. In the teach run, a vertex is created every 1 m or 10° of axle motion; at each vertex, the blurred local map is scored against the last submap's (cosine similarity after undoing the relative pose), and a new submap starts when the score drops below 0.95 (or past 100 m / 90°). DRO writes this table during the run with `dro_node`'s `save_submaps` parameter. Use `config/templates/config_dro_boreas_drtr.yaml` (VTR's local map settings) for both the teach and the repeat runs:
 ```bash
 python3 run_batch.py -d /path/to/boreas_data -s <teach_sequence> --submaps \
     --dro_config config/templates/config_dro_boreas_drtr.yaml

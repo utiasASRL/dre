@@ -2,7 +2,7 @@
 
 A vertex is created every vertex_max_translation metres or vertex_max_rotation degrees
 of robot (axle) frame motion. At each vertex, the blurred local map is compared with
-the one of the last submap (scaled cross-correlation after undoing the relative pose);
+the one of the last submap (cosine similarity after undoing the relative pose);
 a new submap is created when the score drops below min_registration_score, or past the
 max_translation / max_rotation caps. Each submap is the local map of its vertex.
 
@@ -92,7 +92,6 @@ class SubmapTable:
         self.T_last_vertex = None
         self.T_ref = None  # pose of the last submap
         self.ref = None  # blurred local map of the last submap, float in [0, 1]
-        self.ref_energy = 0.0  # sum of its squares
         self.res = None
         self.nb_vertices = 0
         self.nb_submaps = 0
@@ -115,8 +114,8 @@ class SubmapTable:
         img = ((img - mn) / torch.clamp(mx - mn, min=1e-9)).clamp(0.0, 1.0)
         return (torch.round(img * 255.0) / 255.0)[0, 0]
 
-    # sum(reference warped to the current frame * current) / sum(reference^2), where
-    # T_cur_ref maps reference-frame points to the current frame
+    # Cosine similarity of the reference warped to the current frame and the current map,
+    # where T_cur_ref maps reference-frame points to the current frame
     def score(self, current, T_cur_ref):
         T_cur_ref = T_cur_ref.matrix()
         h, w = current.shape
@@ -131,7 +130,8 @@ class SubmapTable:
         grid = F.affine_grid(theta, (1, 1, h, w), align_corners=True)
         warped = F.grid_sample(self.ref.view(1, 1, h, w), grid, mode='bilinear', padding_mode='border',
                                align_corners=True)[0, 0]
-        return float((warped * current).sum() / self.ref_energy) if self.ref_energy > 1e-9 else 1.0
+        norm = float(torch.sqrt((warped * warped).sum() * (current * current).sum()))
+        return float((warped * current).sum()) / norm if norm > 1e-9 else 1.0
 
     def step(self, t_us, xy_theta, local_map_u8, res, local_map_np=None):
         """local_map_u8: 8-bit local map (torch tensor or numpy array) at the scan time, with
@@ -158,7 +158,6 @@ class SubmapTable:
 
         if create:
             self.ref = current if current is not None else self.blur(local_map_u8)
-            self.ref_energy = float((self.ref * self.ref).sum())
             self.res = res
             self.T_ref = T
             if self.png_dir is not None:
