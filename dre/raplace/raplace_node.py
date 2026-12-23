@@ -4,6 +4,9 @@
 import os
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
     os.environ.setdefault(_var, "2")
+# Compile the (single) Radon kernel in this process: otherwise torch.compile starts a pool of compile
+# workers, one per core, that stays alive with the node (~0.6 GB on a 16-core machine)
+os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
 import time
 from dataclasses import dataclass
 from typing import List
@@ -104,9 +107,43 @@ class MapEntry:
     index: int
     timestamp_us: int
     image_path: str
-    sinofft: np.ndarray
-    # Conjugate of the FFT of the sinofft along the first axis (computed once, used for the matching)
-    sinofft_fft_conj: np.ndarray = None
+
+
+class DescriptorStore:
+    """Matching descriptors of the history entries, row i for self.entries[i].
+
+    A descriptor is all a history entry needs to be scored against later queries: the conjugated
+    FFT, along the first axis, of its sinofft. The sinofft is real, so that FFT is Hermitian and its
+    first rows // 2 + 1 rows (rfft) hold all of it; complex64 is enough for the scores (same best
+    candidates as complex128, scores within ~1e-7 relative). 77 KiB per entry, against 0.6 MiB for
+    the full complex128 FFT plus the float64 sinofft each entry used to keep.
+
+    The descriptors live in one array grown by doubling rather than one array per entry: thousands
+    of long-lived arrays interleaved with each frame's freed temporaries fragmented the heap, which
+    cost as much again as the descriptors themselves. np.empty's pages only become resident once
+    written, so the unused capacity costs no RAM.
+    """
+
+    def __init__(self, initial_capacity: int = 1024) -> None:
+        self.initial_capacity = initial_capacity
+        self.data = None
+        self.size = 0
+
+    def __len__(self) -> int:
+        return self.size
+
+    def append(self, descriptor: np.ndarray) -> None:
+        if self.data is None:
+            self.data = np.empty((self.initial_capacity,) + descriptor.shape, descriptor.dtype)
+        elif self.size == len(self.data):
+            grown = np.empty((2 * len(self.data),) + self.data.shape[1:], self.data.dtype)
+            grown[:self.size] = self.data[:self.size]
+            self.data = grown
+        self.data[self.size] = descriptor
+        self.size += 1
+
+    def get(self, ids: np.ndarray) -> np.ndarray:
+        return self.data[ids]
 
 
 class RaplaceNode(Node):
@@ -143,6 +180,7 @@ class RaplaceNode(Node):
             os.makedirs(self.output_dir, exist_ok=True)
 
         self.entries: List[MapEntry] = []
+        self.descriptors = DescriptorStore()
         self.theta = np.arange(0, 180)
         if torch.cuda.is_available():
             self.radon = RadonGpu(self.theta)
@@ -212,28 +250,38 @@ class RaplaceNode(Node):
         maxval = np.max(corrmap)
         return float(np.real(maxval))
 
-    # Same scores as fastDft(m_query, item) for a batch of items, given the conjugated FFTs of the items
-    # (K, rows, cols): by linearity, the sum over the columns of the inverse FFTs is the inverse FFT of the
-    # sum over the columns, so a single 1D inverse FFT per item is needed
+    # Matching descriptor of a sinofft (see DescriptorStore): conjugated rfft along the first axis
     @staticmethod
-    def fastDftBatch(m_query: np.ndarray, items_fft_conj: np.ndarray) -> np.ndarray:
-        f_query = np.fft.fft(m_query, axis=0)
-        corrmap = np.fft.ifft(np.einsum('rc,krc->kr', f_query, items_fft_conj), axis=1)
-        return np.max(np.real(corrmap), axis=1)
+    def descriptor(sinofft: np.ndarray, dtype=np.complex64) -> np.ndarray:
+        return np.conj(np.fft.rfft(sinofft, axis=0)).astype(dtype)
 
+    # Same scores as fastDft(m_query, item) for a batch of items, given their descriptors (K, rows // 2 + 1,
+    # cols): by linearity, the sum over the columns of the inverse FFTs is the inverse FFT of the sum over
+    # the columns, so a single 1D inverse FFT per item is needed. The products of FFTs of real signals stay
+    # Hermitian, so the inverse rfft of their first half gives the same (real) correlation
     @staticmethod
-    def sinofftEntry(index: int, timestamp_us: int, image_path: str, sinofft: np.ndarray) -> MapEntry:
-        return MapEntry(index=index, timestamp_us=timestamp_us, image_path=image_path, sinofft=sinofft,
-                        sinofft_fft_conj=np.conj(np.fft.fft(sinofft, axis=0)))
+    def fastDftBatch(m_query: np.ndarray, items_rfft_conj: np.ndarray) -> np.ndarray:
+        f_query = np.fft.rfft(m_query, axis=0).astype(items_rfft_conj.dtype)
+        corrmap = np.fft.irfft(np.einsum('rc,krc->kr', f_query, items_rfft_conj), n=m_query.shape[0], axis=1)
+        return np.max(corrmap, axis=1)
 
-    # Best entry among the given ones for the query (the first one in case of equal scores), its score,
-    # and the difference with the score of the query with itself
-    def bestMatch(self, query_entry: MapEntry, candidates: List[MapEntry]):
-        query_norm = (query_entry.sinofft - np.mean(query_entry.sinofft)) / (np.std(query_entry.sinofft) + 1e-8)
-        scores = self.fastDftBatch(query_norm, np.stack([entry.sinofft_fft_conj for entry in candidates]))
+    # Best of the history entries candidate_ids for the query (the first one in case of equal scores), its
+    # score, and the difference with the score of the query with itself
+    def bestMatch(self, query_sinofft: np.ndarray, candidate_ids: np.ndarray):
+        query_norm = (query_sinofft - np.mean(query_sinofft)) / (np.std(query_sinofft) + 1e-8)
+        scores = self.fastDftBatch(query_norm, self.descriptors.get(candidate_ids))
         best = int(np.argmax(scores))
-        self_score = float(self.fastDftBatch(query_norm, np.conj(np.fft.fft(query_norm, axis=0))[np.newaxis])[0])
-        return candidates[best], float(scores[best]), abs(self_score - float(scores[best]))
+        # The self score only involves the query, so it keeps full precision
+        self_score = float(self.fastDftBatch(query_norm, self.descriptor(query_norm, np.complex128)[np.newaxis])[0])
+        return self.entries[candidate_ids[best]], float(scores[best]), abs(self_score - float(scores[best]))
+
+    # Adds an entry to the history: its metadata, and the descriptor later queries are matched against
+    def addEntry(self, timestamp_us: int, sinofft: np.ndarray) -> MapEntry:
+        entry = MapEntry(index=len(self.entries), timestamp_us=timestamp_us,
+                         image_path=self.timestampToFileName(timestamp_us))
+        self.entries.append(entry)
+        self.descriptors.append(self.descriptor(sinofft))
+        return entry
 
 
     def computeSinofft(self, img_u8: np.ndarray) -> np.ndarray:
@@ -265,7 +313,7 @@ class RaplaceNode(Node):
         cv2.imwrite(file_path, img_u8)
         return file_path
 
-    def findBestCandidate(self, query_entry: MapEntry, odom_pose: np.ndarray):
+    def findBestCandidate(self, query_entry: MapEntry, query_sinofft: np.ndarray, odom_pose: np.ndarray):
         # Only compare with entries that are sufficiently far in time and space.
         # self.entries only ever holds regular online entries when this is called
         # (see the class docstring comment in __init__) — no library-entry bypass
@@ -283,15 +331,15 @@ class RaplaceNode(Node):
             return None
 
         valid_ids = np.where(valid_mask)[0]
-        return self.bestMatch(query_entry, [self.entries[idx] for idx in valid_ids])
+        return self.bestMatch(query_sinofft, valid_ids)
 
-    def findBestLibraryMatch(self, query_entry: MapEntry):
+    def findBestLibraryMatch(self, query_sinofft: np.ndarray):
         # In localization mode, self.entries only ever holds place_candidate
         # library entries — no odometry, so no time/space gating applies or
         # makes sense; every entry is a valid candidate.
         if not self.entries:
             return None
-        return self.bestMatch(query_entry, self.entries)
+        return self.bestMatch(query_sinofft, np.arange(len(self.entries)))
 
 
 
@@ -338,21 +386,16 @@ class RaplaceNode(Node):
 
         odom_pose = np.array([info_msg.x, info_msg.y, info_msg.theta])
 
-        # Create a new MapEntry (including computing the sinofft)
-        map_entry = self.sinofftEntry(
-            index=len(self.entries),
-            timestamp_us=timestamp_us,
-            image_path=self.timestampToFileName(timestamp_us),
-            sinofft=self.computeSinofft(image_np),
-        )
-        self.entries.append(map_entry)
+        # Add the new entry to the history (the sinofft itself is only needed for this query)
+        sinofft = self.computeSinofft(image_np)
+        map_entry = self.addEntry(timestamp_us, sinofft)
         self.times.append(timestamp_us)
 
         # Save the local map image to disk
         self.saveLocalMap(image_np, timestamp_us)
 
         # Find the best candidate for loop closure and publish it if it exists
-        best_match = self.findBestCandidate(map_entry, odom_pose)
+        best_match = self.findBestCandidate(map_entry, sinofft, odom_pose)
         if best_match is not None:
             best_entry, best_score, min_dist = best_match
             self.publishCandidate(map_entry, best_entry, best_score, min_dist, image_msg)
@@ -363,14 +406,9 @@ class RaplaceNode(Node):
         # disk under a real path — registration_node loads images by path, not
         # from the message itself.
         image_path = self.saveLocalMap(image_np, timestamp_us)
-        query_entry = self.sinofftEntry(
-            index=-1,
-            timestamp_us=timestamp_us,
-            image_path=image_path,
-            sinofft=self.computeSinofft(image_np),
-        )
+        query_entry = MapEntry(index=-1, timestamp_us=timestamp_us, image_path=image_path)
 
-        best_match = self.findBestLibraryMatch(query_entry)
+        best_match = self.findBestLibraryMatch(self.computeSinofft(image_np))
         if best_match is not None:
             best_entry, best_score, min_dist = best_match
             self.publishCandidate(query_entry, best_entry, best_score, min_dist, image_msg)
@@ -384,13 +422,7 @@ class RaplaceNode(Node):
         image_np = np.frombuffer(image_msg.data, dtype=np.uint8).reshape((image_msg.height, image_msg.width))
         timestamp_us = self.timestamp2us(image_msg)
 
-        map_entry = self.sinofftEntry(
-            index=len(self.entries),
-            timestamp_us=timestamp_us,
-            image_path=self.timestampToFileName(timestamp_us),
-            sinofft=self.computeSinofft(image_np),
-        )
-        self.entries.append(map_entry)
+        self.addEntry(timestamp_us, self.computeSinofft(image_np))
 
         self.saveLocalMap(image_np, timestamp_us)
 
