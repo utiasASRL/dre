@@ -3,3 +3,5 @@ min_time_diff: 60  # Minimum time difference target and query local maps in seco
 min_travel_dist: 50.0  # Minimum distance travelled (odometry path length) between target and query local maps in meters
 max_odom_drift: 0.01 # Maximum admissible odometry drift (ratio of the error versus travelled distance)
 max_img_size: 600
+keyframe_dist: 5.0 # Loop closure only at keyframes: local maps at least this far (m) from the previous keyframe... (<= 0: unused)
+keyframe_angle: 30.0 # ...or with a heading at least this different (deg) (<= 0: unused). Both <= 0: every local map is a keyframe

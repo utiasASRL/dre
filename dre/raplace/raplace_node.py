@@ -166,6 +166,12 @@ class RaplaceNode(Node):
         # Minimum distance travelled (along the odometry) between query and candidate.
         # Rejects "loops" made while the vehicle is stopped or crawling for > min_time_diff.
         self.min_travel_dist = config.get("min_travel_dist", 0.0)
+        # Keyframes: only the local maps at least keyframe_dist metres or keyframe_angle degrees (of heading)
+        # away from the previous keyframe are kept and used for loop closure, the others are skipped.
+        # A threshold <= 0 is ignored; with both <= 0, every local map is a keyframe.
+        self.keyframe_dist = float(config.get("keyframe_dist", 0.0))
+        self.keyframe_angle = np.deg2rad(float(config.get("keyframe_angle", 0.0)))
+        self.last_keyframe_pose = None
         self.pix_res = None
         
         self.down_shape = 0.6
@@ -219,15 +225,34 @@ class RaplaceNode(Node):
             Image, "place_candidate", self.placeCandidateCallback, place_candidate_qos
         )
 
+        # Odometry of the history entries, row i for self.entries[i]: distance travelled since the first
+        # local map (along every local map, keyframe or not), timestamp, and pose
         self.cumulated_dists = []
         self.times = []
         self.odome_poses = []
+        self.travelled = 0.0
+        self.last_pose = None
 
         self.candidate_pub = self.create_publisher(LoopCandidate, "raplace_loop_candidate", 10)
 
         self.get_logger().info(
             f"RaPlace online node started. Subscribed to 'dro_local_map_image' and 'dro_odometry'. Publishing candidates on 'raplace_loop_candidate'."
         )
+        if self.keyframe_dist > 0 or self.keyframe_angle > 0:
+            self.get_logger().info(
+                f"Keyframes every {self.keyframe_dist if self.keyframe_dist > 0 else 'inf'} m or "
+                f"{np.rad2deg(self.keyframe_angle) if self.keyframe_angle > 0 else 'inf'} deg."
+            )
+
+    # Whether the local map at odom_pose (x, y, theta) is a keyframe: the first one, or far enough from the
+    # previous keyframe in distance or heading (every one if both thresholds are disabled)
+    def isKeyframe(self, odom_pose: np.ndarray) -> bool:
+        if self.last_keyframe_pose is None or (self.keyframe_dist <= 0 and self.keyframe_angle <= 0):
+            return True
+        if self.keyframe_dist > 0 and np.linalg.norm(odom_pose[:2] - self.last_keyframe_pose[:2]) >= self.keyframe_dist:
+            return True
+        dtheta = np.arctan2(np.sin(odom_pose[2] - self.last_keyframe_pose[2]), np.cos(odom_pose[2] - self.last_keyframe_pose[2]))
+        return self.keyframe_angle > 0 and abs(dtheta) >= self.keyframe_angle
 
     def modeCallback(self, msg: String):
         self.mode_ = msg.data
@@ -375,21 +400,23 @@ class RaplaceNode(Node):
             self.queryAgainstLibrary(image_msg, image_np, timestamp_us)
             return
 
-        # Compute the cumulated distance based on the odometry info
-        xy = np.array([info_msg.x, info_msg.y])
-        if len(self.cumulated_dists) == 0:
-            self.cumulated_dists.append(0.0)
-        else:
-            dist = np.linalg.norm(xy - self.odome_poses[-1][:2])
-            self.cumulated_dists.append(dist + (self.cumulated_dists[-1]))
-        self.odome_poses.append(np.array([info_msg.x, info_msg.y, info_msg.theta]))
-
+        # Distance travelled along the odometry, over every local map (keyframe or not)
         odom_pose = np.array([info_msg.x, info_msg.y, info_msg.theta])
+        if self.last_pose is not None:
+            self.travelled += float(np.linalg.norm(odom_pose[:2] - self.last_pose[:2]))
+        self.last_pose = odom_pose
+
+        # Only keyframes are added to the history and searched for loops
+        if not self.isKeyframe(odom_pose):
+            return
+        self.last_keyframe_pose = odom_pose
+        self.cumulated_dists.append(self.travelled)
+        self.odome_poses.append(odom_pose)
+        self.times.append(timestamp_us)
 
         # Add the new entry to the history (the sinofft itself is only needed for this query)
         sinofft = self.computeSinofft(image_np)
         map_entry = self.addEntry(timestamp_us, sinofft)
-        self.times.append(timestamp_us)
 
         # Save the local map image to disk
         self.saveLocalMap(image_np, timestamp_us)
