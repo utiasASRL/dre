@@ -191,6 +191,19 @@ class DatasetPlayerNode(Node):
 
                 next_imu_idx += 1
 
+            # Offline, across a radar dropout: once dro_node has processed the last scan and the IMU
+            # is out up to next_time, step towards the next scan, 1 s of IMU at a time (all at once
+            # would overflow the IMU queues)
+            if (self.no_wait and self.next_radar is not None
+                    and elapsed_actual_time <= self.next_radar.times_us[-1]
+                    and (next_imu_idx >= len(self.imu_timestamps)
+                         or self.imu_timestamps[next_imu_idx] >= self.next_time)
+                    and self.last_published_radar_timestamp is not None
+                    and self.last_odom_stamp is not None
+                    and self.last_odom_stamp >= self.last_published_radar_timestamp - 1e-3):
+                self.next_time = min(self.next_time + 1.0e6, self.next_radar.times_us[-1] + 1.0)
+                time.sleep(0.02)
+
             if not self.no_wait:
                 time.sleep(0.001)
 
