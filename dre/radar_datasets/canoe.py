@@ -27,7 +27,7 @@ class CanoeSequence(RadarSequence):
       CANOE_GYRO_BIAS  [GYRO_BIAS]  bias (rad/s) subtracted from the yaw rate in the radar frame
       CANOE_CHIRP_OFFSET [-1]    range offset (bins) of the down-chirps relative to the up-chirps,
                                  removed half from each
-      CANOE_AZ_OFFSET  [0]       angle (deg) added to the azimuths (radar yaw extrinsic correction)
+      CANOE_AZ_OFFSET  [1.1]     angle (deg) added to the azimuths (radar yaw extrinsic correction)
       CANOE_MIN_RANGE  [2.5]     range (m) below which the scans are zeroed (vessel returns)
     """
 
@@ -59,7 +59,7 @@ class CanoeSequence(RadarSequence):
         self.gyro_bias = float(_env("CANOE_GYRO_BIAS", self.GYRO_BIAS[self.gyro_source]))
         self.min_range = float(_env("CANOE_MIN_RANGE", 2.5))
         self.chirp_offset = float(_env("CANOE_CHIRP_OFFSET", -1.0))
-        self.az_offset = np.radians(float(_env("CANOE_AZ_OFFSET", 0.0)))
+        self.az_offset = np.radians(float(_env("CANOE_AZ_OFFSET", 1.1)))
         self._valid = None
         self._odd_up = None
 
