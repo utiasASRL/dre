@@ -262,6 +262,18 @@ def dopplerOutlierWeights(shifts, offsets, tol, sector_ids, nb_sectors, min_ener
     return weights, torch.stack((valid.sum(), outliers.sum()))
 
 
+# Fractional row index of the angles a, interpolated over the scan's measured row azimuths (not assumed
+# evenly spaced); index A (the row count) is row 0 again
+def azimuthIndex(a, azimuths):
+    two_pi = 2.0 * torch.pi
+    rel = torch.cummax(torch.remainder(azimuths - azimuths[0], two_pi), dim=0).values
+    rel = torch.cat((rel, rel.new_full((1,), two_pi)))
+    a = torch.remainder(a - azimuths[0], two_pi).contiguous()
+    k = torch.clamp(torch.searchsorted(rel, a, right=True) - 1, 0, azimuths.shape[0] - 1)
+    lo = rel[k]
+    return k.float() + (a - lo) / torch.clamp(rel[k + 1] - lo, min=1e-6)
+
+
 # Polar coordinates (azimuth index, range bin) of the raw scan sampled by each cell of the undistorted
 # polar grid. pos_x, pos_y and rot (A, 1) give the pose of each raw azimuth in the undistorted frame
 def undistortionCoords(azimuths, ranges, pos_x, pos_y, rot, nb_steps, res):
@@ -277,8 +289,7 @@ def undistortionCoords(azimuths, ranges, pos_x, pos_y, rot, nb_steps, res):
         s_rot = torch.sin(cell_rot)
         x_trans = x * c_rot - y * s_rot + cell_x
         y_trans = x * s_rot + y * c_rot + cell_y
-        polar_az = torch.atan2(y_trans, x_trans) - azimuths[0]
-        polar_az = torch.where(polar_az < 0, polar_az + 2*torch.pi, polar_az) * (nb_az / (2*torch.pi))
+        polar_az = azimuthIndex(torch.atan2(y_trans, x_trans), azimuths)
         if i < nb_steps:
             idx = polar_az.clamp(0, nb_az - 1)
             i0 = torch.floor(idx).long()
@@ -306,17 +317,15 @@ def undistortedPolar(intensity, per_line_shift, coords):
 
 
 # Polar image (A, R) resampled on the local map grid, with the local map pixels' polar coordinates (azimuth, range)
-def polarToLocalMap(polar, local_map_polar, az0, res):
-    nb_az = polar.shape[0]
-    az = local_map_polar[:, :, 0] - az0
-    az = torch.where(az < 0, az + 2*torch.pi, az) * (nb_az / (2*torch.pi))
+def polarToLocalMap(polar, local_map_polar, azimuths, res):
+    az = azimuthIndex(local_map_polar[:, :, 0], azimuths)
     r = (local_map_polar[:, :, 1] - (res/2.0)) / res
     return bilinearInterpolation(wrapRows(polar), torch.stack((az, r), dim=2))[0]
 
 
 # Local map with the polar image of the scan projected and fused in it
-def fuseLocalMap(local_map, polar, local_map_polar, az0, res, alpha, first):
-    update = polarToLocalMap(polar, local_map_polar, az0, res)
+def fuseLocalMap(local_map, polar, local_map_polar, azimuths, res, alpha, first):
+    update = polarToLocalMap(polar, local_map_polar, azimuths, res)
     if first:
         return update
     return (1 - alpha) * local_map + alpha * update
@@ -328,9 +337,9 @@ def localMapImage(local_map, theta):
 
 
 # Cumulative returns of the scan on the local map grid at the scan timestamp, as an 8-bit image
-def cumulativeImage(shifted, coords, local_map_polar, az0, res, theta):
+def cumulativeImage(shifted, coords, local_map_polar, azimuths, res, theta):
     polar_cumulative = bilinearInterpolation(torch.cumsum(shifted, dim=1), coords)[0]
-    cumulative = polarToLocalMap(polar_cumulative, local_map_polar, az0, res)
+    cumulative = polarToLocalMap(polar_cumulative, local_map_polar, azimuths, res)
     return warpImage(cumulative, theta).clamp(0, 255).to(torch.uint8)
 
 
@@ -1113,7 +1122,7 @@ class Dro():
                 speed = float(np.linalg.norm(self.state_host[:2]))
                 alpha *= min(speed / self.alpha_ramp_vel, 1.0)
             self.alpha_t.fill_(alpha)
-            self.local_map = self.fuseLocalMap(self.local_map, polar_target, self.local_map_polar, self.azimuths[0],
+            self.local_map = self.fuseLocalMap(self.local_map, polar_target, self.local_map_polar, self.azimuths,
                                                res, self.alpha_t, self.step_counter == 0)
 
             # Local map at the scan timestamp
@@ -1122,7 +1131,7 @@ class Dro():
             # Cumulative returns of the scan (only computed when used)
             cumulative = None
             if self.save_cumulative_image or self.warming_up or self.node.cumulativeReturnsNeeded():
-                cumulative = self.cumulativeImage(shifted, coords, self.local_map_polar, self.azimuths[0], res,
+                cumulative = self.cumulativeImage(shifted, coords, self.local_map_polar, self.azimuths, res,
                                                   stamp_theta).cpu().numpy()
             if self.warming_up:
                 return
