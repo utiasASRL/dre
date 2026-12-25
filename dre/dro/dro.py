@@ -63,6 +63,21 @@ kDefaultDroOpts = {
     'doppler': {
         'min_range': 4.0,
         'max_range': 200.0,
+        # Mask of the Doppler returns that are not static: a second local map, averaged slowly (update rate
+        # static_map_alpha), keeps the mean intensity seen at each place. The Doppler points are weighted from
+        # 0 where it is below static_mask_low to 1 above static_mask_high (intensities normalised in [0, 1]).
+        # Full effect below static_mask_min_vel (m/s) of predicted speed, none above static_mask_max_vel,
+        # linearly in between (both 0: full effect at all speeds).
+        # The mask is also faded out when it would leave too little of the Doppler signal: full effect if it keeps
+        # more than static_mask_max_kept of it, none below static_mask_min_kept (both 0: disabled)
+        'static_mask': False,
+        'static_map_alpha': 0.01,
+        'static_mask_low': 0.2,
+        'static_mask_high': 0.4,
+        'static_mask_min_vel': 2.0,
+        'static_mask_max_vel': 5.0,
+        'static_mask_min_kept': 0.2,
+        'static_mask_max_kept': 0.3,
     },
     'solver': {
         'nb_iter': 250,
@@ -316,6 +331,28 @@ def fuseLocalMap(local_map, polar, local_map_polar, az0, res, alpha, first):
     return (1 - alpha) * local_map + alpha * update
 
 
+# Same for the local map and the static map (2, H, W). Channel 0 of the static map is the running average of the
+# scans with the (low) alpha static_alpha, channel 1 the same average of ones: their ratio is the mean intensity
+# of the cell since it entered the map
+def fuseLocalAndStaticMaps(local_map, static_map, polar, local_map_polar, az0, res, alpha, static_alpha, first):
+    update = polarToLocalMap(polar, local_map_polar, az0, res)
+    static_map = (1 - static_alpha) * static_map + static_alpha * torch.stack((update, torch.ones_like(update)))
+    if first:
+        return update, static_map
+    return (1 - alpha) * local_map + alpha * update, static_map
+
+
+# Static map moved to a new frame, and its mean intensity: maximum over a (2 radius + 1)^2 window, -1 in the
+# unknown cells (channel 1 below min_weight)
+def moveStaticMap(static_map, theta, min_weight, radius):
+    static_map = torch.stack((warpImage(static_map[0], theta), warpImage(static_map[1], theta)))
+    mean = static_map[0] / torch.clamp(static_map[1], min=min_weight)
+    size = 2 * radius + 1
+    mean = torch.nn.functional.max_pool2d(mean[None, None], (size, 1), 1, (radius, 0))
+    mean = torch.nn.functional.max_pool2d(mean, (1, size), 1, (0, radius))[0, 0]
+    return static_map, torch.where(static_map[1] >= min_weight, mean, -1.0)
+
+
 # Local map moved to the scan timestamp, as an 8-bit image
 def localMapImage(local_map, theta):
     return (warpImage(local_map, theta).clip(0, 1) * 255.0).to(torch.uint8)
@@ -406,6 +443,33 @@ class Dro():
 
             self.alpha = float(opts['direct']['local_map_update_alpha'])
 
+            # Static map and mask of the Doppler returns that are not static
+            self.static_mask = bool(opts['doppler']['static_mask'])
+            self.static_alpha = float(opts['doppler']['static_map_alpha'])
+            self.static_low = float(opts['doppler']['static_mask_low'])
+            self.static_high = float(opts['doppler']['static_mask_high'])
+            if self.static_mask and not 0.0 < self.static_alpha <= 1.0:
+                raise ValueError("'doppler.static_map_alpha' must be in (0, 1]")
+            if self.static_high <= self.static_low:
+                raise ValueError("'doppler.static_mask_high' must be higher than 'doppler.static_mask_low'")
+            self.static_min_vel = float(opts['doppler']['static_mask_min_vel'])
+            self.static_max_vel = float(opts['doppler']['static_mask_max_vel'])
+            if self.static_max_vel < self.static_min_vel:
+                raise ValueError("'doppler.static_mask_max_vel' must not be lower than 'doppler.static_mask_min_vel'")
+            self.static_min_kept = float(opts['doppler']['static_mask_min_kept'])
+            self.static_max_kept = float(opts['doppler']['static_mask_max_kept'])
+            if self.static_max_kept <= self.static_min_kept and self.static_max_kept > 0.0:
+                raise ValueError("'doppler.static_mask_max_kept' must be higher than 'doppler.static_mask_min_kept'")
+            # Motion during a scan (m) from which the static map is updated at the full rate (less motion: less
+            # update, down to none at standstill)
+            self.kStaticMapMinMotion = 0.5
+            # The cells seen in fewer scans than this (with motion) are unknown, and not masked
+            kStaticMinScans = 8
+            self.static_min_weight = 1.0 - (1.0 - self.static_alpha) ** (kStaticMinScans - 0.5)
+            # Tolerance (m) on the position of the static returns
+            kStaticMaskRadius = 0.6
+            self.static_radius = int(round(kStaticMaskRadius / local_map_res))
+
             self.max_range_local_map = np.sqrt(2)*max_local_map_range
 
             self.inf = torch.tensor(np.inf, device=self.device)
@@ -427,6 +491,10 @@ class Dro():
         self.current_pos = np.zeros(2)
         self.local_map = torch.zeros((self.local_map_size, self.local_map_size), device=self.device)
         self.local_map_blurred = None
+        self.static_map = None
+        self.static_mean = None
+        if self.static_mask:
+            self.static_map = torch.zeros((2, self.local_map_size, self.local_map_size), device=self.device)
         self.step_counter = 0
         self.vy_bias = self.opts['estimation']['vy_bias_prior']
         self.doppler_weight = 1.0
@@ -455,6 +523,8 @@ class Dro():
         self.undistortedPolar = torch.compile(undistortedPolar)
         self.polarToLocalMap = torch.compile(polarToLocalMap)
         self.fuseLocalMap = torch.compile(fuseLocalMap)
+        self.fuseLocalAndStaticMaps = torch.compile(fuseLocalAndStaticMaps)
+        self.moveStaticMap = torch.compile(moveStaticMap)
         self.localMapImage = torch.compile(localMapImage)
         self.cumulativeImage = torch.compile(cumulativeImage)
         self.dopplerOutlierWeights = torch.compile(dopplerOutlierWeights, dynamic=True)
@@ -575,7 +645,8 @@ class Dro():
             self.motion_model.setTime(timestamps, scan_t0)
 
             # Weight of the Doppler cost from the predicted speed (fade-out at low speed)
-            self.doppler_weight = self.dopplerWeight(float(np.linalg.norm(self.state_host[:2])))
+            predicted_speed = float(np.linalg.norm(self.state_host[:2]))
+            self.doppler_weight = self.dopplerWeight(predicted_speed)
             # Solver parameters of the joint and the Doppler only registrations (see costFunctionAndJacobian)
             chirp_sign = 1.0 if self.chirp_up else -1.0
             solver_params = self.toDevice(np.array([[self.vy_bias, self.doppler_weight ** (1.0 / 3.0), chirp_sign],
@@ -594,6 +665,9 @@ class Dro():
             # Move the local map (fused up to the previous scan) to the beginning of the current scan
             if self.step_counter > 0:
                 self.local_map, self.local_map_blurred = self.moveAndBlurLocalMap(self.local_map, move_theta)
+                if self.static_mask and self.use_doppler:
+                    self.static_map, self.static_mean = self.moveStaticMap(self.static_map, move_theta, self.static_min_weight,
+                                                                           self.static_radius)
 
             ### Preparation for the doppler
             if self.use_doppler:
@@ -626,6 +700,18 @@ class Dro():
                 self.doppler_az_weight_sparse = torch.ones_like(self.temp_even_img_sparse)
                 if self.doppler_outlier_rejection and self.step_counter > 0:
                     self.updateDopplerOutliers(self.state_init, solver_params)
+                # Remove the Doppler returns that are not static
+                mask_strength = self.staticMaskStrength(predicted_speed) if self.static_mask and self.step_counter > 0 else 0.0
+                if mask_strength > 0.0:
+                    static_weights = self.staticWeights(self.state_init, solver_params)
+                    # Fade the mask out if it leaves too little signal (e.g. applied at the wrong place because of a
+                    # wrong prediction, which the registration then can't recover from)
+                    if self.static_max_kept > 0.0:
+                        energy = self.doppler_az_weight_sparse * self.temp_even_img_sparse.abs()
+                        kept = (energy * static_weights).sum() / energy.sum().clamp(min=1e-9)
+                        mask_strength = mask_strength * torch.clamp(
+                            (kept - self.static_min_kept) / (self.static_max_kept - self.static_min_kept), 0.0, 1.0)
+                    self.doppler_az_weight_sparse = self.doppler_az_weight_sparse * (1.0 - mask_strength * (1.0 - static_weights))
 
             result = self.solve(self.state_init, self.opts['solver']['nb_iter'], self.opts['solver']['cost_tol'],
                                 self.opts['solver']['step_tol'], params=solver_params)
@@ -722,6 +808,43 @@ class Dro():
             self.outlier_sector_ids, self.outlier_nb_sectors, self.kDopplerOutlierMinEnergy,
             az_ids, torch.bincount(az_ids, minlength=nb_az), self.doppler_bin_vec_sparse, self.odd_coeff, self.odd_bias,
             self.temp_even_img_sparse)
+
+
+    # Mean intensity of the static map at the Doppler points, with the predicted state (-1 where unknown)
+    def staticIntensity(self, state, params):
+        az_ids = self.doppler_az_ids_sparse
+        shifts = self.dopplerShifts(state, params[0], params[2])
+        _, pos, rot = self.motion_model.getVelPosRot(state, with_jac=False)
+        # The points are in the even image: true range corrected as for the even azimuths of the direct cost
+        ranges = ((self.doppler_bin_vec_sparse - self.kImgPadding + self.min_range_idx) * self.res + self.res / 2.0
+                  - shifts[az_ids] * self.shift_to_range)
+        angles = self.azimuths[az_ids] + rot.reshape(-1)[az_ids]
+        pos = pos.reshape((-1, 2))
+        x = ranges * torch.cos(angles) + pos[az_ids, 0]
+        y = ranges * torch.sin(angles) + pos[az_ids, 1]
+        row = torch.round(x / (-self.local_map_res) + self.local_map_center).long()
+        col = torch.round(y / self.local_map_res + self.local_map_center).long()
+        inside = (row >= 0) & (row < self.local_map_size) & (col >= 0) & (col < self.local_map_size)
+        mean = self.static_mean[row.clamp(0, self.local_map_size - 1), col.clamp(0, self.local_map_size - 1)]
+        return torch.where(inside, mean, -1.0)
+
+
+    # Weight of each Doppler point from the static map: 0 where there is usually nothing (moving object), 1 where
+    # there is usually a return, or where the map can't tell (not seen enough, or outside)
+    def staticWeights(self, state, params):
+        mean = self.staticIntensity(state, params)
+        weights = torch.clamp((mean - self.static_low) / (self.static_high - self.static_low), 0.0, 1.0)
+        return torch.where(mean < 0, 1.0, weights)
+
+
+    # Strength of the static mask at the predicted speed: 1 below static_mask_min_vel, 0 above static_mask_max_vel,
+    # linear in between (both 0: always 1)
+    def staticMaskStrength(self, speed):
+        if self.static_max_vel <= 0.0 or speed <= self.static_min_vel:
+            return 1.0
+        if speed >= self.static_max_vel:
+            return 0.0
+        return (self.static_max_vel - speed) / (self.static_max_vel - self.static_min_vel)
 
 
     # Number of non-zero values used by the last registration (size of the residual vectors)
@@ -921,7 +1044,7 @@ class Dro():
             residual = interp * self.temp_even_img_sparse
             jacobian = ((-aligned_odd_coeff).unsqueeze(-1) * d_shift_d_state[az_ids]) * self.temp_even_img_sparse.unsqueeze(-1)
 
-            # Remove the azimuths rejected as inconsistent with the ego-motion (e.g. moving objects)
+            # Remove the returns of moving objects (azimuths inconsistent with the ego-motion, static mask)
             residual = residual * self.doppler_az_weight_sparse
             jacobian = jacobian * self.doppler_az_weight_sparse.unsqueeze(-1)
 
@@ -1084,8 +1207,17 @@ class Dro():
             coords = self.undistortionCoords(self.azimuths, self.undistortion_ranges, pos_x, pos_y,
                                              -scan_rot.reshape((-1, 1)), self.kUndistortionSteps, res)
             polar_target, shifted = self.undistortedPolar(self.polar_intensity[:, :self.max_id], per_line_shift, coords)
-            self.local_map = self.fuseLocalMap(self.local_map, polar_target, self.local_map_polar, self.azimuths[0],
-                                               res, self.alpha, self.step_counter == 0)
+            if self.static_mask and self.use_doppler:
+                # The static map is updated in proportion to the motion: at standstill, seeing the same thing again
+                # doesn't tell the static objects from the vehicles stopped around
+                motion = float(np.linalg.norm(self.state_host[:2])) * (int(self.timestamps[-1]) - int(self.timestamps[0])) * 1e-6
+                static_alpha = self.static_alpha * min(1.0, motion / self.kStaticMapMinMotion)
+                self.local_map, self.static_map = self.fuseLocalAndStaticMaps(
+                    self.local_map, self.static_map, polar_target, self.local_map_polar, self.azimuths[0], res, self.alpha,
+                    self.toDevice(np.array(static_alpha, dtype=np.float32)), self.step_counter == 0)
+            else:
+                self.local_map = self.fuseLocalMap(self.local_map, polar_target, self.local_map_polar, self.azimuths[0],
+                                                   res, self.alpha, self.step_counter == 0)
 
             # Local map at the scan timestamp
             local_map = self.localMapImage(self.local_map, stamp_theta).cpu().numpy()

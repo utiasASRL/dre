@@ -307,7 +307,7 @@ All YAML config files live under `config/`.
 
 | File | Node | Key parameters |
 |------|------|----------------|
-| `config_dro.yaml` | `dro_node` | Sensor extrinsics (`T_axle_radar`), range limits, GP lengthscales, rejection of the Doppler returns of moving objects (`doppler_outlier_rejection`, `doppler_outlier_tol_vel`) |
+| `config_dro.yaml` | `dro_node` | Sensor extrinsics (`T_axle_radar`), range limits, GP lengthscales, rejection of the Doppler returns of moving objects: by sector (`doppler_outlier_rejection`, `doppler_outlier_tol_vel`), and at low speed with a map of the static objects (`doppler.static_mask` and the `static_*` parameters) |
 | `config_raplace.yaml` | `raplace_node` | `min_time_diff`, `min_travel_dist`, `max_odom_drift`, `max_img_size`, `keyframe_dist`, `keyframe_angle` |
 | `config_registration.yaml` | `registration_node` | `lowe_ratio`, `ransac_thr`, `max_img_size`, `use_gpu_if_available` |
 | `config_pogo.yaml` | `pogo_node` | Odometry/loop noise std-devs, loss scales, `estimate_bias` |

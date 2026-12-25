@@ -7,6 +7,20 @@ direct:
 doppler:
   max_range: 200.0
   min_range: 4.0
+  # Mask of the Doppler returns that are not static (moving vehicles seen at low speed): a second
+  # local map, updated slowly (static_map_alpha), keeps the mean intensity of each place. The weight
+  # of a return goes from 0 where that mean is below static_mask_low to 1 above static_mask_high
+  static_mask: true
+  static_map_alpha: 0.01
+  static_mask_low: 0.2
+  static_mask_high: 0.4
+  # Full effect below static_mask_min_vel, none above static_mask_max_vel (m/s, predicted speed)
+  static_mask_min_vel: 2.0
+  static_mask_max_vel: 5.0
+  # Safeguard: full effect if the mask keeps more than static_mask_max_kept of the Doppler signal,
+  # none below static_mask_min_kept
+  static_mask_min_kept: 0.2
+  static_mask_max_kept: 0.3
 estimation:
   T_axle_radar:
   - - 0.99938287
@@ -45,10 +59,11 @@ estimation:
   # Rejection of the Doppler sectors inconsistent with the predicted ego-motion (e.g. moving vehicles)
   doppler_outlier_rejection: true
   doppler_outlier_tol_vel: 2.6 # Max radial velocity difference (m/s) between a sector and the prediction to be kept
-  # Fade-out of the Doppler cost at low speed (little information, biased towards zero): its
-  # weight goes from 0 at doppler_fade_min_vel to 1 at doppler_fade_max_vel (m/s, predicted speed)
-  doppler_fade_min_vel: 1.0
-  doppler_fade_max_vel: 2.0
+  # Fade-out of the Doppler cost at low speed: its weight goes from 0 at doppler_fade_min_vel to
+  # 1 at doppler_fade_max_vel (m/s, predicted speed; both 0: no fade-out). Not needed with
+  # doppler.static_mask
+  doppler_fade_min_vel: 0.0
+  doppler_fade_max_vel: 0.0
 gp:
   lengthscale_az: 1.0
   lengthscale_range: 1.0
