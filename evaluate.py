@@ -6,8 +6,10 @@ Each results folder holds one folder per sequence, as written by the nodes:
   <seq>/pose_graph_traj.txt         Dr-PoGO, time x y theta per row
   <seq>/ba_traj.txt                 Dr-BA keyframes, time x y theta per row
   <seq>/loop_closures.csv           accepted loop closures (optional)
-Ground truth comes from the dataset adapter of <data>/<seq>, interpolated at the result
-timestamps. All metrics are 2D:
+Ground truth comes from the dataset adapter of <data>/<seq>. A trajectory needs an estimate at
+the timestamp of every ground-truth pose, and is evaluated at these only: scans without ground
+truth are ignored, and a missing estimate raises an exception. Dr-BA only estimates keyframes,
+so it is evaluated at those with ground truth. All metrics are 2D:
   KITTI drift   translation (%) and rotation (deg/m) error over 100-800 m segments
   ATE           RMSE of positions after a rigid 2D alignment (m)
   EPE           position error of the last pose relative to the first (m)
@@ -29,7 +31,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-from scipy.spatial.transform import Rotation, Slerp  # noqa: E402
 
 sys.path.insert(0, osp.join(osp.dirname(osp.abspath(__file__)), "dre"))
 from radar_datasets import open_sequence  # noqa: E402
@@ -66,14 +67,19 @@ def load_loops(path):
 
 
 # ---------------------------------------------------------------- ground truth
-def interpolate(times, poses, query):
-    """Poses at `query` times (within `times`), linear in position, slerp in rotation."""
-    rot = Slerp(times, Rotation.from_matrix(poses[:, :3, :3]))(query).as_matrix()
-    out = np.tile(np.eye(4), (len(query), 1, 1))
-    out[:, :3, :3] = rot
-    for k in range(3):
-        out[:, k, 3] = np.interp(query, times, poses[:, k, 3])
-    return out
+class MissingEstimatesError(Exception):
+    """A trajectory has no estimate at the timestamp of some ground-truth poses."""
+
+
+def match(gt_times, gt_poses, times, poses, keyframes_only=False):
+    """Timestamps, ground truth and estimates at the ground-truth poses. Every one of them needs
+    an estimate with the same timestamp, except for a trajectory made of keyframes only."""
+    common, i_gt, i_est = np.intersect1d(gt_times, times, return_indices=True)
+    missing = np.setdiff1d(gt_times, common)
+    if len(common) == 0 or (len(missing) and not keyframes_only):
+        raise MissingEstimatesError(f"no estimate for {len(missing)} of the {len(gt_times)} "
+                                    f"ground-truth poses, the first one at {missing[0]} us")
+    return common, gt_poses[i_gt], poses[i_est]
 
 
 def planar(T):
@@ -115,11 +121,9 @@ def epe(gt, est):
     return float(np.linalg.norm((np.linalg.inv(gt[-1]) @ est[-1])[:2, 3]))
 
 
-def evaluate(gt_times, gt_poses, times, poses):
-    keep = (times >= gt_times[0]) & (times <= gt_times[-1])
-    times, poses = times[keep], poses[keep]
-    gt = planar(interpolate(gt_times, gt_poses, times))
-    est = planar(poses)
+def evaluate(times, gt_poses, poses):
+    """Metrics of the poses estimated at the ground truth's timestamps."""
+    gt, est = planar(gt_poses), planar(poses)
     step = max(1, round(1e6 / np.median(np.diff(times))))  # about one second
     t_err, r_err = kitti(gt, est, step)
     ate_m, aligned = ate(gt, est)
@@ -172,11 +176,6 @@ def evaluate_sequence(seq_dir, sequence, plots):
     gt = sequence.gt_radar_poses()
     if gt is None:
         raise ValueError("no ground truth")
-    gt_times, gt_poses = gt
-    valid = sequence.gt_valid_interval()
-    if valid is not None:
-        keep = (gt_times >= valid[0]) & (gt_times <= valid[1])
-        gt_times, gt_poses = gt_times[keep], gt_poses[keep]
 
     seq = sequence.sequence_id
     sources = {"DRO": (osp.join(seq_dir, "odometry_result", seq + ".txt"), load_dro),
@@ -185,7 +184,11 @@ def evaluate_sequence(seq_dir, sequence, plots):
     rows, trajs = {}, {}
     for method, (path, load) in sources.items():
         if osp.exists(path):
-            rows[method], trajs[method] = evaluate(gt_times, gt_poses, *load(path))
+            try:
+                matched = match(*gt, *load(path), keyframes_only=method == "BA")
+            except MissingEstimatesError as e:
+                raise MissingEstimatesError(f"{path}: {e}") from None
+            rows[method], trajs[method] = evaluate(*matched)
     if not rows:
         raise ValueError("no trajectory")
     loops = load_loops(osp.join(seq_dir, "loop_closures.csv"))
@@ -209,6 +212,8 @@ def evaluate_results(results_dir, data_dir, dataset, seqs, plots):
         try:
             sequence = open_sequence(data_seq, dataset)
             df = evaluate_sequence(seq_dir, sequence, plots)
+        except MissingEstimatesError:
+            raise
         except Exception as e:
             print(f"{seq}: skipped ({type(e).__name__}: {e})")
             continue

@@ -51,11 +51,11 @@ class RadarSequence(ABC):
         """(times_us (K,), gyro (K, 3) in rad/s, expressed in the radar frame)."""
 
     def gt_radar_poses(self):
-        """(times_us (P,), T_world_radar (P, 4, 4)), or None without ground truth."""
-        return None
+        """(times_us (P,), T_world_radar (P, 4, 4)), or None without ground truth.
 
-    def gt_valid_interval(self):
-        """(first_us, last_us) of reliable ground truth, or None for all of it."""
+        One pose per scan with ground truth, at the scan's timestamp (see scan_stamps_us). The
+        evaluation uses all of them, and ignores the scans without one.
+        """
         return None
 
     def sequence_group(self):

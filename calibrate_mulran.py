@@ -23,21 +23,24 @@ the correspondences being re-matched every iteration until convergence. Each seq
 also fitted on its own, to check that the values are consistent.
 
 Usage:
-    python3 calibrate_mulran.py -d /data/mulran/boreas -r /data/mulran/raw -s DCC01 Riverside01
+    python3 calibrate_mulran.py -d /data/mulran/converted -r /data/mulran/raw -s DCC01 Riverside01
 """
 
 import argparse
-import csv
 import os.path as osp
+import sys
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 import prepare_mulran as pm
-from pyboreas.utils.radar import load_radar
+
+sys.path.insert(0, osp.join(osp.dirname(osp.abspath(__file__)), "dre"))
+from radar_datasets.mulran import MulranSequence  # noqa: E402
 
 PARAMS = ("res", "yaw", "tx", "ty", "dt", "doppler", "offset")
 DERIV_STEP = 0.01  # s, for the ground-truth velocities
+SPEED_HALF_WINDOW = 0.05  # s, for the speed that selects the scans
 SWEEP_MARGIN = 0.2  # s, scans whose sweep is not fully inside the ground truth are skipped
 NB_ANCHORS = 200  # anchor scans per sequence
 BASELINES = (4, 8, 12)  # scan separations of the aligned pairs (1 to 3 s)
@@ -47,33 +50,29 @@ MIN_SPEED = 3.0  # m/s
 MAX_ITERATIONS = 800
 
 
-def load_sequence(data_dir, raw_dir, mulran_name, boreas_name, nb_anchors):
-    seq_dir = osp.join(data_dir, boreas_name)
-    raw_seq = osp.join(raw_dir, mulran_name)
+def load_sequence(data_dir, raw_dir, name, nb_anchors):
+    sequence = MulranSequence(osp.join(data_dir, name))
+    raw_seq = osp.join(raw_dir, name)
     gt = pm.GroundTruth(pm.load_csv(raw_seq, "global_pose.csv"))
     T_base_radar = (pm.load_base_radar(pm.find_calib(raw_seq, None))
-                    @ pm.T_MULRAN_RADAR_BOREAS_RADAR)
-    rows = np.genfromtxt(osp.join(seq_dir, "applanix", "radar_poses.csv"), delimiter=",",
-                         skip_header=1)
-    times = rows[:, 0].astype(np.int64)
-    t = times * 1e-6
-    full = gt.covers(t - SWEEP_MARGIN) & gt.covers(t + SWEEP_MARGIN)
-    speed = np.linalg.norm(rows[:, 4:6], axis=1)
-    ok = full & (speed > MIN_SPEED)
+                    @ pm.T_MULRAN_RADAR_RADAR)
+    t = sequence.scan_stamps_us() * 1e-6
+    ok = gt.covers(t - SWEEP_MARGIN) & gt.covers(t + SWEEP_MARGIN)
+    T_prev, T_next = (gt.poses(t[ok] + s * SPEED_HALF_WINDOW) @ T_base_radar for s in (-1, 1))
+    speed = np.linalg.norm(T_next[:, :2, 3] - T_prev[:, :2, 3], axis=1) / (2 * SPEED_HALF_WINDOW)
+    ok[ok] = speed > MIN_SPEED
     max_base = max(BASELINES)
-    moving = [i for i in range(len(times) - max_base)
+    moving = [i for i in range(len(t) - max_base)
               if all(ok[i + b] for b in (0,) + BASELINES)]
     anchors = moving[::max(1, len(moving) // nb_anchors)]
     needed = sorted({i + b for i in anchors for b in (0,) + BASELINES})
-    data = {i: scan_returns(osp.join(seq_dir, "radar", f"{times[i]}.png"), gt, T_base_radar)
-            for i in needed}
+    data = {i: scan_returns(sequence.load_scan(i), gt, T_base_radar) for i in needed}
     return anchors, data
 
 
-def scan_returns(path, gt, T_base_radar):
+def scan_returns(scan, gt, T_base_radar):
     """Strongest returns of a scan with everything the fit needs, in the world (2D)."""
-    stamps, azimuths, _, polar, _ = load_radar(path)
-    stamps, azimuths = stamps.ravel() * 1e-6, azimuths.ravel()
+    stamps, azimuths, polar = scan.times_us * 1e-6, scan.azimuths, scan.polar
     inner = polar[:, 1:-1]
     peak = (inner > polar[:, :-2]) & (inner >= polar[:, 2:]) & (inner > np.percentile(polar, 99.0))
     az, b = np.nonzero(peak)
@@ -197,7 +196,7 @@ def describe(x, std):
 
 def main():
     parser = argparse.ArgumentParser(description="Calibrate MulRan's radar against the ground truth.")
-    parser.add_argument("-d", "--data", required=True, help="Converted (Boreas-layout) MulRan folder")
+    parser.add_argument("-d", "--data", required=True, help="Folder converted with prepare_mulran.py")
     parser.add_argument("-r", "--raw", required=True, help="Raw MulRan folder (ground truth, calibration)")
     parser.add_argument("-s", "--sequences", nargs="+", required=True, help="MulRan sequence names")
     parser.add_argument("-p", "--params", default="res,yaw,tx,ty,doppler",
@@ -222,12 +221,10 @@ def main():
         p, v = item.split("=")
         fixed[p] = float(v) * to_internal.get(p, 1.0)
     free = [p for p in free if p not in fixed]
-    with open(osp.join(args.data, "mulran_sequences.csv")) as f:
-        names = {row["mulran_name"]: row["boreas_name"] for row in csv.DictReader(f)}
     sequences = []
     for s in args.sequences:
-        print(f"Loading {s} ({names[s]}) ...", flush=True)
-        sequences.append(load_sequence(args.data, args.raw, s, names[s], args.anchors))
+        print(f"Loading {s} ...", flush=True)
+        sequences.append(load_sequence(args.data, args.raw, s, args.anchors))
 
     if not args.joint_only:
         for s, seq in zip(args.sequences, sequences):

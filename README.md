@@ -140,7 +140,7 @@ source install/setup.bash
 ### 1. Prepare the config files
 
 `config/config_dro.yaml` ships populated with Boreas RT defaults (also kept as a reference preset under `config/templates/`) — edit it directly, or restore it from the template if needed.
-For MulRan, convert the sequences to the Boreas layout with `prepare_mulran.py` (see its header for details; it applies one radar/IMU calibration to the whole dataset, estimated with `calibrate_mulran.py`), then copy `config/templates/config_dro_mulran.yaml` over `config/config_dro.yaml`.
+For MulRan, convert the downloaded sequences with `python3 prepare_mulran.py -i <raw folder> -o <converted folder>` (see its header for details; it applies one radar/IMU calibration to the whole dataset, estimated with `calibrate_mulran.py`), then copy `config/templates/config_dro_mulran.yaml` over `config/config_dro.yaml`. Note that the ground truth of the DCC sequences has a scale error: compared with the radar scans, it is too short by about 1.9% (DCC01), 0.8% (DCC02) and 0.6% (DCC03), and the GPS confirms it for DCC01 and DCC03. It is used as it is, so this error is part of their results. KAIST and Riverside are within about 0.2%.
 For CANOE, copy `config/templates/config_dro_canoe.yaml` over `config/config_dro.yaml`.
 For the original Boreas (2020-2021), copy `config/templates/config_dro_boreas.yaml` over `config/config_dro.yaml` (or pass it as `DRO_CONFIG` to `batches/supervisor.sh`); it covers sequences on both sides of the 2021-09-21 radar resolution change.
 You can also customize the RaPlace, registration, pose-graph, mapping, and localization config files if desired (all parameters should have reasonable defaults though).
@@ -208,7 +208,7 @@ ros2 run dre dataset_player -p <path_to_sequence> -r <playback_rate> [-d <datase
 # Example:
 ros2 run dre dataset_player -p /data/boreas/boreas-2024-12-03-12-54 -r 1.0
 ```
-The dataset (`boreas` or `canoe`) is detected from the sequence folder, or given with `-d`.
+The dataset (`boreas`, `canoe` or `mulran`) is detected from the sequence folder, or given with `-d`.
 You can also make it play as fast as DRO allows by setting `-r 0` (preventing to wait between messages if your hardware is fast enough to process the data faster than real-time, and allows for slower hardware to keep up by slowing down the playback rate as needed).
 
 **Option A-bis — batch-run a whole dataset folder:** `run_batch.py` runs DRO over every sequence in a folder and evaluates the lot at the end. `dro_node` learns its output sequence folder from the first `RadarInfo` message and never re-initializes, so the script starts a fresh `dro_node` per sequence, waits for it to log `DRO ready`, replays the sequence, and tears it down before moving on.
@@ -254,7 +254,7 @@ The evaluation can also be run on its own, on DRO and Dr-PoGO results, and on se
 ```bash
 python3 evaluate.py output/poses --data /path/to/boreas_data [--plots]
 ```
-It reports the 2D KITTI drift, ATE (after a rigid 2D alignment) and end-point error of each sequence, writes them to `<sequence_id>/<sequence_id>_errors.csv` and `summary.csv`, and with `--plots` saves the aligned trajectories and loop closures.
+Trajectories are evaluated at the ground-truth poses only, and need an estimate at the timestamp of each of them (Dr-BA: at its keyframes); scans without ground truth are ignored, and a missing estimate, e.g. from a run on part of a sequence, raises an exception. It reports the 2D KITTI drift, ATE (after a rigid 2D alignment) and end-point error of each sequence, writes them to `<sequence_id>/<sequence_id>_errors.csv` and `summary.csv`, and with `--plots` saves the aligned trajectories and loop closures.
 
 **Adding a dataset:** write a subclass of `RadarSequence` in `dre/radar_datasets/` and add it to `DATASETS` in `dre/radar_datasets/__init__.py`; `dataset_player`, `run_batch.py` and `evaluate.py` then support it. It provides:
 
@@ -264,10 +264,10 @@ It reports the 2D KITTI drift, ATE (after a rigid 2D alignment) and end-point er
 | `scan_stamps_us()` | Timestamp of each scan (µs); results are reported at these timestamps |
 | `load_scan(i)` | A `RadarScan`: per-azimuth timestamps, azimuths and chirp flags, polar image in [0, 1], range resolution |
 | `imu()` | Gyro timestamps (µs) and angular velocities (rad/s) in the radar frame |
-| `gt_radar_poses()` | Optional: ground-truth timestamps (µs) and `T_world_radar` poses, for `evaluate.py` |
-| `gt_valid_interval()`, `sequence_group()` | Optional: the time span with reliable ground truth, and a label to average results over |
+| `gt_radar_poses()` | Optional: ground-truth timestamps (µs) and `T_world_radar` poses, for `evaluate.py`: one per scan with ground truth, at the scan's timestamp |
+| `sequence_group()` | Optional: a label to average results over |
 
-Import the dataset's devkit with `require(module, "requirements-<dataset>.txt")` inside the adapter, so it is only needed when that dataset is used. See `boreas.py` and `canoe.py` for examples.
+Import the dataset's devkit with `require(module, "requirements-<dataset>.txt")` inside the adapter, so it is only needed when that dataset is used. See `boreas.py`, `canoe.py` and `mulran.py` for examples. Rebuild the workspace after adding a file, so that it is installed.
 
 **Option B — feed live data:** publish the same three topics yourself (e.g. from a radar driver node) instead of running `dataset_player`. As long as the types and timestamps line up, the rest of the pipeline behaves identically to playback.
 

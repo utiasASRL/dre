@@ -2,8 +2,9 @@
 from .base import RadarScan, RadarSequence
 from .boreas import BoreasSequence
 from .canoe import CanoeSequence
+from .mulran import MulranSequence
 
-DATASETS = [BoreasSequence, CanoeSequence]
+DATASETS = [BoreasSequence, CanoeSequence, MulranSequence]
 
 
 def open_sequence(path, dataset=None):

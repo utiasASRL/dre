@@ -3,7 +3,6 @@ import os
 import cv2
 import numpy as np
 import pandas as pd
-import yaml
 
 from .base import RadarScan, RadarSequence, require
 
@@ -57,7 +56,7 @@ SEQUENCE_GROUP = {f"boreas-{s}": g for g, seqs in SEQUENCE_GROUPS.items() for s 
 
 
 class BoreasSequence(RadarSequence):
-    """Boreas layout, including sequences converted to it (e.g. MulRan)."""
+    """Boreas and Boreas-RT."""
 
     name = "boreas"
 
@@ -72,12 +71,6 @@ class BoreasSequence(RadarSequence):
         pb = require("pyboreas", "requirements.txt")
         self.boreas = pb.BoreasDataset(os.path.dirname(self.path), [[self.sequence_id]])
         self.frames = self.boreas.radar_frames
-
-        self.resolution = None
-        misc = self._file("calib/misc_calibrations.yaml")
-        if os.path.exists(misc):
-            with open(misc) as f:
-                self.resolution = (yaml.safe_load(f) or {}).get("radar_resolution")
 
     def _file(self, rel):
         return os.path.join(self.path, rel)
@@ -101,7 +94,7 @@ class BoreasSequence(RadarSequence):
             azimuths=np.asarray(radar.azimuths).ravel(),
             chirps=chirps,
             polar=radar.polar,
-            resolution=self.resolution if self.resolution is not None else radar.resolution,
+            resolution=radar.resolution,
         )
         radar.unload_data()
         return scan

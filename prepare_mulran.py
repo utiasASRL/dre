@@ -1,30 +1,19 @@
 #!/usr/bin/env python3
-"""Convert MulRan sequences into the Boreas folder layout read by pyboreas.
+"""Convert MulRan sequences into the folders read by the `mulran` dataset adapter
+(dre/radar_datasets/mulran.py), for `dataset_player`, `run_batch.py` and `evaluate.py`.
 
-The converted sequences look like pre-2022 ("old format") Boreas sequences, so they
-can be replayed with `boreas_player`, batch-processed with `run_boreas_batch.py` and
-evaluated with `boreas_eval.py` without changes:
+    <output>/<sequence>/          same name as the MulRan sequence, e.g. KAIST01
+        radar/<t_us>.png          polar scans in the Oxford encoding (azimuth x (11 + range)):
+                                  per-azimuth timestamp (us, int64), encoder angle (uint16),
+                                  255, then the intensities
+        gt_radar_poses.csv        ground-truth radar poses, at the timestamp of every scan
+                                  covered by MulRan's ground truth:
+                                  time_us, x, y, z (UTM, m), qx, qy, qz, qw
+        imu.csv                   Xsens gyro (rad/s) and accelerometer (m/s^2) in the IMU
+                                  frame: time_us, gx, gy, gz, ax, ay, az
+        mulran.yaml               calibration, source sequence and conversion details
 
-    <output>/boreas-YYYY-MM-DD-HH-MM/
-        radar/<t_us>.png          polar scans in the Oxford/Boreas encoding (per-azimuth
-                                  timestamps and encoder angles in the first 11 columns)
-        applanix/radar_poses.csv  ground-truth radar poses at each scan's timestamp
-        applanix/gt_valid_interval.txt  first and last scan (us) with ground truth: MulRan's
-                                  ground truth starts once the vehicle moves, but the scans
-                                  from the parked start are kept (DRO estimates its gyro
-                                  bias while stopped) with placeholder poses, and
-                                  boreas_eval.py leaves the scans outside it out
-        applanix/imu_raw.csv      Xsens IMU (the file boreas_player reads for old sequences)
-        calib/*.txt               calibration files pyboreas expects
-        mulran_info.yaml          source sequence and conversion details
-    <output>/mulran_sequences.csv mapping Boreas-style names -> MulRan sequence names
-    <output>/mulran_utm_origin.txt UTM origin subtracted from every ground-truth position
-
-The sequence name is `boreas-` plus the local (Korea) start time of the recording, in
-the Boreas naming convention: boreas_player derives the data format from the year in
-the name, and the batch/eval scripts only pick up `boreas-*` folders.
-
-Conventions, chosen to match Boreas:
+Conventions:
   - A scan's timestamp (its file name) is the time of its middle azimuth (row 199 of
     400). With MulRan's polar_oxford_form data, the per-azimuth times are a straight-line
     fit through the embedded ray timestamps: those are host receive times of 16-ray
@@ -32,20 +21,24 @@ Conventions, chosen to match Boreas:
     scan's own period and phase. With the plain polar data, which only has the scan's
     last-azimuth stamp, they are spread backwards from it with the median scan period
     (1.8 ms earlier than the fit on average).
-  - Azimuths: the polar_oxford_form encoder values (9 + 14 i ticks out of 5600); the same
-    is assumed for the plain polar data.
+  - Azimuths: the polar_oxford_form encoder values (e0 + 14 i ticks out of 5600, e0 being 1, 3,
+    7 or 9 depending on the recording day). The plain polar data doesn't have them, and e0 = 9
+    is assumed. This is probably not exact for KAIST01, only available in that format: its
+    fitted radar yaw is 0.27 deg away from the other sequences' (about 4 ticks).
   - The radar frame is x forward, y right, z down. MulRan's radar frame is z up, so it
     is rotated by pi about x.
-  - pyboreas' "lidar" frame stands for MulRan's base frame (ground below the centre of
-    the rear axle, x forward, y left, z up) and its "applanix" frame for the Xsens IMU.
-    The Xsens axes are aligned with the base frame (checked against the ground truth to
-    about 1 deg), so only the radar extrinsic matters for boreas_player's gyro projection.
+  - The base frame is MulRan's (ground below the centre of the rear axle, x forward,
+    y left, z up). The Xsens axes are aligned with it (checked against the ground truth to
+    about 1 deg).
   - Calibration (see the constants below): one configuration for the whole dataset,
     from calibrate_mulran.py. Range model: range = (bin + 0.5) * RADAR_RESOLUTION +
-    RADAR_OFFSET, written to calib/misc_calibrations.yaml (pyboreas would use 0.0596 m
-    from the recording date; boreas_player reads radar_resolution from that file instead).
-    The radar extrinsic is calib_base2radar.txt with RADAR_YAW_CORRECTION_DEG and
-    RADAR_POSITION_CORRECTION applied, and the IMU stamps are shifted by IMU_TIME_SHIFT.
+    RADAR_OFFSET (the offset is in the DRO config). The radar extrinsic is
+    calib_base2radar.txt with RADAR_YAW_CORRECTION_DEG and RADAR_POSITION_CORRECTION
+    applied, and the IMU stamps are shifted by IMU_TIME_SHIFT.
+
+All the scans are converted, but MulRan's ground truth doesn't cover the first seconds of the
+recordings (nor the very end of some): these scans have no pose in gt_radar_poses.csv, and the
+evaluation ignores them.
 
 Inputs: a MulRan sequence folder holds the radar scans, preferably `polar_oxford_form.zip`
 (or its extracted `polar_oxford_form/` folder), otherwise `polar.tar.gz`, `polar.tar` or an
@@ -55,14 +48,11 @@ folder. The base-to-radar calibration (`calib_base2radar.txt` from the MulRan we
 looked up in the sequence folder and its parents, or given with --calib.
 
 Usage:
-    python3 prepare_mulran.py -i /data/mulran/raw/DCC01 -o /data/mulran/boreas
-    python3 prepare_mulran.py -i /data/mulran/raw -o /data/mulran/boreas   # every sequence in raw/
+    python3 prepare_mulran.py -i /data/mulran/raw/DCC01 -o /data/mulran/converted
+    python3 prepare_mulran.py -i /data/mulran/raw -o /data/mulran/converted   # every sequence in raw/
 """
 
 import argparse
-import csv
-import datetime
-import fcntl
 import io
 import os
 import os.path as osp
@@ -70,23 +60,20 @@ import re
 import shutil
 import tarfile
 import zipfile
-from zoneinfo import ZoneInfo
 
 import cv2
 import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation, Slerp
 
-from pyboreas.utils.utils import rotToYawPitchRoll, yawPitchRollToRot
-
-ENCODER_SIZE = 5600  # Navtech encoder ticks per revolution (pyboreas' load_radar constant)
+ENCODER_SIZE = 5600  # Navtech encoder ticks per revolution
 NB_AZIMUTHS = 400
-# Encoder value of the first azimuth of every MulRan scan (from the polar_oxford_form data)
+# Encoder value of the first azimuth assumed for the plain polar data (see the header)
 AZIMUTH_ENCODER_START = 9
 # Radar sources, by preference: (kind, regex on the folder or archive name)
 RADAR_SOURCES = (("oxford", r"polar_oxford_form(\.zip|\.tar(\.gz)?)?$"),
                  ("polar", r"polar(\.zip|\.tar(\.gz)?)?$"))
-# Azimuth whose time a Boreas scan is named after (row 199 of 400 in Boreas data)
+# Azimuth whose time a scan is named after
 MID_AZIMUTH = NB_AZIMUTHS // 2 - 1
 # Navtech spec range resolution: 200 m over 3360 bins (also used by CFEAR)
 SPEC_RADAR_RESOLUTION = 0.0595238
@@ -107,17 +94,14 @@ RADAR_POSITION_CORRECTION = (-0.277, 0.008)  # m, base x and y
 # stamps a motion 7.4 ms (DCC01) / 9.2 ms (Riverside01) later than the radar, from the yaw
 # changes between scans of DRO run without gyro vs the integrated gyro
 IMU_TIME_SHIFT = -0.0083  # s
-LOCAL_TZ = ZoneInfo("Asia/Seoul")
 REQUIRED_CSVS = ("global_pose.csv", "xsens_imu.csv")
-# Half-width of the central differences used for the ground-truth velocities (s)
-VEL_HALF_WINDOW = 0.05
 # Ground-truth gaps longer than this are reported (the poses are interpolated across them)
 GT_GAP_WARN = 0.1
 
-# Boreas radar frame (x forward, y right, z down) expressed in MulRan's radar frame (z up)
-T_MULRAN_RADAR_BOREAS_RADAR = np.diag([1.0, -1.0, -1.0, 1.0])
-# Xsens IMU pose in the base frame. Only the rotation is used downstream (to project the
-# gyro), and it is identity to within the ~1 deg a fit against the ground truth resolves.
+# DRO's radar frame (x forward, y right, z down) expressed in MulRan's radar frame (z up)
+T_MULRAN_RADAR_RADAR = np.diag([1.0, -1.0, -1.0, 1.0])
+# Xsens IMU pose in the base frame: identity to within the ~1 deg a fit against the ground
+# truth resolves. Only the rotation is used.
 T_BASE_IMU = np.eye(4)
 
 
@@ -250,7 +234,7 @@ class GroundTruth:
         self.slerp = Slerp(t, Rotation.from_matrix(mats[:, :, :3]))
 
     def covers(self, t):
-        return (t >= self.t[0] + VEL_HALF_WINDOW) & (t <= self.t[-1] - VEL_HALF_WINDOW)
+        return (t >= self.t[0]) & (t <= self.t[-1])
 
     def poses(self, t):
         T = np.tile(np.eye(4), (len(t), 1, 1))
@@ -273,28 +257,10 @@ class GroundTruth:
         return np.stack([dt[idx], trans, rot], axis=1)
 
 
-def sensor_states(gt, t, T_base_sensor, origin):
-    """Boreas pose rows (see radar_poses.csv) of a sensor rigidly attached to the base."""
-    T = gt.poses(t) @ T_base_sensor
-    T_prev = gt.poses(t - VEL_HALF_WINDOW) @ T_base_sensor
-    T_next = gt.poses(t + VEL_HALF_WINDOW) @ T_base_sensor
-    vel = (T_next[:, :3, 3] - T_prev[:, :3, 3]) / (2 * VEL_HALF_WINDOW)  # in the world frame
-    dR = np.einsum("nji,njk->nik", T_prev[:, :3, :3], T_next[:, :3, :3])
-    angvel = Rotation.from_matrix(dR).as_rotvec() / (2 * VEL_HALF_WINDOW)  # in the sensor frame
-
-    rows = []
-    for i in range(len(t)):
-        yaw, pitch, roll = rotToYawPitchRoll(T[i, :3, :3])
-        assert np.allclose(yawPitchRollToRot(yaw, pitch, roll), T[i, :3, :3], atol=1e-6)
-        p = T[i, :3, 3] - origin
-        rows.append([*p, *vel[i], roll, pitch, yaw, angvel[i, 2], angvel[i, 1], angvel[i, 0]])
-    return rows
-
-
 # ------------------------------------------------------------------------------ radar
 
-def to_boreas_polar(png, kind, stamp_last_ns, az_period_ns):
-    """MulRan scan -> Boreas encoding (azimuth x (11 + range), timestamps in us).
+def to_oxford_polar(png, kind, stamp_last_ns, az_period_ns):
+    """MulRan scan -> Oxford encoding (azimuth x (11 + range), timestamps in us).
 
     kind "polar": MulRan polar image (range x azimuth), stamped at its last azimuth.
     kind "oxford": MulRan polar_oxford_form image (azimuth x (11 + range)), with
@@ -331,60 +297,10 @@ def to_boreas_polar(png, kind, stamp_last_ns, az_period_ns):
 
 # ---------------------------------------------------------------------------- outputs
 
-def load_or_create_origin(output_root, first_position):
-    path = osp.join(output_root, "mulran_utm_origin.txt")
-    if osp.exists(path):
-        return np.loadtxt(path).reshape(3)
-    origin = np.round(first_position)
-    np.savetxt(path, origin.reshape(1, 3), fmt="%.3f",
-               header="UTM origin (easting northing altitude, m) subtracted from the ground truth")
-    return origin
-
-
-def record_sequence_name(output_root, seq_id, mulran_name):
-    path = osp.join(output_root, "mulran_sequences.csv")
-    # Locked: several conversions can run in parallel into the same output folder
-    with open(osp.join(output_root, ".mulran_sequences.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        entries = {}
-        if osp.exists(path):
-            with open(path) as f:
-                entries = {row["boreas_name"]: row["mulran_name"] for row in csv.DictReader(f)}
-        entries[seq_id] = mulran_name
-        with open(path, "w", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(["boreas_name", "mulran_name"])
-            writer.writerows(sorted(entries.items()))
-
-
-def write_calib(calib_dir, T_base_radar_boreas):
-    os.makedirs(calib_dir, exist_ok=True)
-    files = {
-        # pyboreas' "lidar" frame is MulRan's base frame and "applanix" the Xsens IMU
-        "T_radar_lidar.txt": np.linalg.inv(T_base_radar_boreas),
-        "T_applanix_lidar.txt": np.linalg.inv(T_BASE_IMU),
-        # No camera in MulRan: placeholders, pyboreas requires these files
-        "T_camera_lidar.txt": np.eye(4),
-        "P_camera.txt": np.eye(4),
-        # Not read by pyboreas: radar pose in the base (rear axle) frame, i.e. DRO's
-        # estimation.T_axle_radar
-        "T_axle_radar.txt": T_base_radar_boreas,
-    }
-    for name, T in files.items():
-        np.savetxt(osp.join(calib_dir, name), T, fmt="%.9f")
-
-
-def write_misc_calib(calib_dir):
-    # radar_offset is read by pyboreas' Calib, radar_resolution by boreas_player
-    with open(osp.join(calib_dir, "misc_calibrations.yaml"), "w") as f:
-        f.write(f"radar_resolution: {RADAR_RESOLUTION} # meters per range bin\n"
-                f"radar_offset: {RADAR_OFFSET} # meters, range = (bin + 0.5) * resolution + offset\n")
-
-
 def calibrated_base_radar(T_base_radar):
-    """Radar pose in the base frame with Boreas radar axes and the global calibration's
+    """Radar pose in the base frame (radar z down) with the global calibration's
     corrections (yaw about the base's vertical through the radar, then x/y position)."""
-    T = T_base_radar @ T_MULRAN_RADAR_BOREAS_RADAR
+    T = T_base_radar @ T_MULRAN_RADAR_RADAR
     yaw = np.radians(RADAR_YAW_CORRECTION_DEG)
     c, s = np.cos(yaw), np.sin(yaw)
     T[:3, :3] = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ T[:3, :3]
@@ -392,178 +308,144 @@ def calibrated_base_radar(T_base_radar):
     return T
 
 
-def convert_sequence(seq_dir, output_root, calib_path, name=None, overwrite=False):
-    mulran_name = osp.basename(seq_dir.rstrip("/"))
-    print(f"=== {mulran_name} ({seq_dir})")
+def write_csv(path, header, times_us, values, fmt):
+    with open(path, "w") as f:
+        f.write(header + "\n")
+        for t_us, row in zip(times_us, values):
+            f.write(f"{t_us}," + ",".join(m % v for m, v in zip(fmt, row)) + "\n")
 
-    global_pose = load_csv(seq_dir, "global_pose.csv")
+
+def convert_sequence(seq_dir, output_root, calib_path, overwrite=False):
+    name = osp.basename(seq_dir.rstrip("/"))
+    print(f"=== {name} ({seq_dir})")
+    seq_out = osp.join(output_root, name)
+    if osp.exists(seq_out):
+        if not overwrite:
+            print(f"  {seq_out} already exists, skipping (use --overwrite to redo it)")
+            return
+        if not osp.exists(osp.join(seq_out, "mulran.yaml")):
+            raise SystemExit(f"{seq_out} is not a converted sequence, not overwriting it.")
+
+    gt = GroundTruth(load_csv(seq_dir, "global_pose.csv"))
     imu = load_csv(seq_dir, "xsens_imu.csv")
+    if imu.shape[1] < 14:
+        raise SystemExit(f"xsens_imu.csv of {name} has no gyro/accelerometer columns.")
     # Integers: the stamps (ns) have to match the scans' file names exactly
     radar_stamps = load_csv(seq_dir, "navtech_top_stamp.csv", required=False, dtype=np.int64)
-    if imu.shape[1] < 14:
-        raise SystemExit(f"xsens_imu.csv of {mulran_name} has no gyro/accelerometer columns.")
-    gt = GroundTruth(global_pose)
-
     if radar_stamps is None:
         print("  navtech_top_stamp.csv not found, listing the radar scans to get their timing")
         radar_stamps = np.array([s for s, _ in iter_radar_pngs(seq_dir)], dtype=np.int64)
     radar_stamps = np.sort(radar_stamps.ravel())
     scan_period_ns = float(np.median(np.diff(radar_stamps)))
+    if not gt.covers(radar_stamps * 1e-9).any():
+        raise SystemExit(f"The ground truth of {name} doesn't overlap its radar scans.")
 
-    calib_path = find_calib(seq_dir, calib_path)
-    T_base_radar = load_base_radar(calib_path)
-    mid_offset_s = (NB_AZIMUTHS - 1 - MID_AZIMUTH) * scan_period_ns / NB_AZIMUTHS * 1e-9
-    mid_times = radar_stamps * 1e-9 - mid_offset_s
-    if not gt.covers(mid_times).any():
-        raise SystemExit(f"The ground truth of {mulran_name} doesn't overlap its radar scans.")
+    # Xsens measurements in the IMU frame, shifted onto the radar's clock
+    imu_us = imu[:, 0].astype(np.int64) // 1000 + int(round(IMU_TIME_SHIFT * 1e6))
+    gyro, acc = imu[:, 8:11], imu[:, 11:14]
 
-    seq_id = name or "boreas-" + datetime.datetime.fromtimestamp(
-        mid_times[0], LOCAL_TZ).strftime("%Y-%m-%d-%H-%M")
-    seq_out = osp.join(output_root, seq_id)
-    if osp.exists(seq_out):
-        if not overwrite:
-            print(f"  {seq_out} already exists, skipping (use --overwrite to redo it)")
-            return seq_id
-        shutil.rmtree(seq_out)
-    radar_dir = osp.join(seq_out, "radar")
-    applanix_dir = osp.join(seq_out, "applanix")
+    # Renamed once complete, so that an interrupted conversion isn't taken for a sequence
+    tmp_out = seq_out + ".tmp"
+    if osp.exists(tmp_out):
+        shutil.rmtree(tmp_out)
+    radar_dir = osp.join(tmp_out, "radar")
     os.makedirs(radar_dir)
-    os.makedirs(applanix_dir)
+    write_csv(osp.join(tmp_out, "imu.csv"), "time_us,gx,gy,gz,ax,ay,az", imu_us,
+              np.concatenate([gyro, acc], 1), ["%.9g"] * 6)
 
-    # Radar pose in the base frame (Boreas radar axes), with the global calibration's
-    # corrections: rotated about the base's vertical through the radar, then moved
-    T_base_radar_boreas = calibrated_base_radar(T_base_radar)
-    origin = load_or_create_origin(output_root, gt.pos[0])
-    record_sequence_name(output_root, seq_id, mulran_name)
-    write_calib(osp.join(seq_out, "calib"), T_base_radar_boreas)
-    write_misc_calib(osp.join(seq_out, "calib"))
-
-    # IMU, raw Xsens measurements in its own ("applanix") frame, time in seconds, shifted
-    # onto the radar's clock
-    shift_us = int(round(IMU_TIME_SHIFT * 1e6))
-    with open(osp.join(applanix_dir, "imu_raw.csv"), "w") as f:
-        f.write("GPSTime,angvel_z,angvel_y,angvel_x,accelz,accely,accelx\n")
-        for row in imu:
-            f.write(f"{(int(row[0]) // 1000 + shift_us) * 1e-6:.6f},{row[10]:.9g},{row[9]:.9g},"
-                    f"{row[8]:.9g},{row[13]:.9g},{row[12]:.9g},{row[11]:.9g}\n")
-
-    # Radar scans, all of them: the ground truth only starts once the vehicle moves, and
-    # the scans before it (vehicle parked) are what DRO's gyro bias estimation needs
     radar_kind, radar_path = find_radar_source(seq_dir)
     print(f"  radar scans from {osp.basename(radar_path)}")
     frame_times_us = []
-    nb_written = 0
     for stamp_ns, png in iter_radar_pngs(seq_dir):
         try:
-            img, stamps_us = to_boreas_polar(png, radar_kind, stamp_ns, scan_period_ns / NB_AZIMUTHS)
+            img, stamps_us = to_oxford_polar(png, radar_kind, stamp_ns, scan_period_ns / NB_AZIMUTHS)
         except ValueError as e:
-            raise SystemExit(f"Unexpected radar image {stamp_ns}.png in {mulran_name}: {e}.")
+            raise SystemExit(f"Unexpected radar image {stamp_ns}.png in {name}: {e}.")
         frame_us = int(stamps_us[MID_AZIMUTH])
         cv2.imwrite(osp.join(radar_dir, f"{frame_us}.png"), img)
         frame_times_us.append(frame_us)
-        nb_written += 1
-        if nb_written % 500 == 0:
-            print(f"  {nb_written}/{len(radar_stamps)} radar scans")
-    if radar_kind == "polar" and nb_written != len(radar_stamps):
-        print(f"  WARNING: {len(radar_stamps) - nb_written} radar scans listed in "
+        if len(frame_times_us) % 500 == 0:
+            print(f"  {len(frame_times_us)}/{len(radar_stamps)} radar scans")
+    if radar_kind == "polar" and len(frame_times_us) != len(radar_stamps):
+        print(f"  WARNING: {len(radar_stamps) - len(frame_times_us)} radar scans listed in "
               "navtech_top_stamp.csv were not found in the radar archive")
 
-    # Ground-truth radar poses at the scans' (middle azimuth) timestamps. Every scan needs
-    # a row (pyboreas only loads the scans listed in radar_poses.csv): the scans outside
-    # the ground truth get a placeholder (the nearest ground-truth pose, zero velocity),
-    # and the interval with ground truth is written to gt_valid_interval.txt, which
-    # boreas_eval.py uses to leave them out of the evaluation.
+    # Radar poses of the scans covered by the ground truth
+    calib_path = find_calib(seq_dir, calib_path)
+    T_base_radar = calibrated_base_radar(load_base_radar(calib_path))
     frame_times_us = np.sort(np.array(frame_times_us, dtype=np.int64))
-    has_gt = gt.covers(frame_times_us * 1e-6)
-    gt_idx = np.where(has_gt)[0]
-    if not np.all(has_gt[gt_idx[0]:gt_idx[-1] + 1]):
-        raise SystemExit(f"Unexpected hole in the ground-truth coverage of {mulran_name}.")
+    frame_times = frame_times_us * 1e-6
+    covered = gt.covers(frame_times)
+    T = gt.poses(frame_times[covered]) @ T_base_radar
+    write_csv(osp.join(tmp_out, "gt_radar_poses.csv"), "time_us,x,y,z,qx,qy,qz,qw",
+              frame_times_us[covered],
+              np.concatenate([T[:, :3, 3], Rotation.from_matrix(T[:, :3, :3]).as_quat()], 1),
+              ["%.6f"] * 3 + ["%.12f"] * 4)
+    nb_before, nb_after = int((frame_times < gt.t[0]).sum()), int((frame_times > gt.t[-1]).sum())
 
-    gt_rows = sensor_states(gt, frame_times_us[has_gt] * 1e-6, T_base_radar_boreas, origin)
-    rows = []
-    for i in range(len(frame_times_us)):
-        if has_gt[i]:
-            rows.append(gt_rows[i - gt_idx[0]])
-        else:
-            nearest = gt_rows[0] if i < gt_idx[0] else gt_rows[-1]
-            rows.append(nearest[:3] + [0.0] * 3 + nearest[6:9] + [0.0] * 3)
-    with open(osp.join(applanix_dir, "radar_poses.csv"), "w") as f:
-        f.write("GPSTime,easting,northing,altitude,vel_east,vel_north,vel_up,"
-                "roll,pitch,heading,angvel_z,angvel_y,angvel_x\n")
-        for t_us, row in zip(frame_times_us, rows):
-            f.write(f"{t_us}," + ",".join(f"{v:.12g}" for v in row) + "\n")
-    gt_interval = (int(frame_times_us[gt_idx[0]]), int(frame_times_us[gt_idx[-1]]))
-    with open(osp.join(applanix_dir, "gt_valid_interval.txt"), "w") as f:
-        f.write("# First and last radar scan (us) with ground truth; the poses of the scans "
-                "outside are placeholders\n")
-        f.write(f"{gt_interval[0]} {gt_interval[1]}\n")
-    nb_before, nb_after = int(gt_idx[0]), int(len(frame_times_us) - 1 - gt_idx[-1])
-
-    gaps = gt.gaps(frame_times_us[0] * 1e-6, frame_times_us[-1] * 1e-6)
+    gaps = gt.gaps(frame_times[0], frame_times[-1])
     info = {
-        "mulran_sequence": mulran_name,
-        "source": seq_dir,
-        "calibration": osp.abspath(calib_path),
-        "radar_source": osp.basename(radar_path),
-        "radar_scans": int(nb_written),
-        "radar_scans_before_ground_truth": nb_before,
-        "radar_scans_after_ground_truth": nb_after,
-        "ground_truth_interval_us": list(gt_interval),
+        "sequence": name,
         "radar_resolution": RADAR_RESOLUTION,
         "radar_offset": RADAR_OFFSET,
-        "radar_yaw_correction_deg": RADAR_YAW_CORRECTION_DEG,
-        "radar_position_correction_m": list(RADAR_POSITION_CORRECTION),
-        "imu_time_shift_s": IMU_TIME_SHIFT,
-        "scan_period_s": scan_period_ns * 1e-9,
-        "utm_origin": origin.tolist(),
-        "ground_truth_gaps_over_0.1s": [
-            {"duration_s": round(float(d), 3), "translation_m": round(float(tr), 3),
-             "rotation_deg": round(float(r), 3)} for d, tr, r in gaps],
-        "T_axle_radar": T_base_radar_boreas.round(9).tolist(),
+        # Radar pose in the base (rear axle) frame: DRO's estimation.T_axle_radar
+        "T_base_radar": T_base_radar.round(9).tolist(),
+        "T_base_imu": T_BASE_IMU.tolist(),
+        "conversion": {
+            "source": seq_dir,
+            "calibration": osp.abspath(calib_path),
+            "radar_source": osp.basename(radar_path),
+            "radar_yaw_correction_deg": RADAR_YAW_CORRECTION_DEG,
+            "radar_position_correction_m": list(RADAR_POSITION_CORRECTION),
+            "imu_time_shift_s": IMU_TIME_SHIFT,
+            "scan_period_s": scan_period_ns * 1e-9,
+            "radar_scans": len(frame_times_us),
+        },
+        "ground_truth": {
+            "scans_covered": int(covered.sum()),
+            "scans_before": nb_before,
+            "scans_after": nb_after,
+            "gaps_over_0.1s": [
+                {"duration_s": round(float(d), 3), "translation_m": round(float(tr), 3),
+                 "rotation_deg": round(float(r), 3)} for d, tr, r in gaps],
+        },
     }
-    with open(osp.join(seq_out, "mulran_info.yaml"), "w") as f:
+    with open(osp.join(tmp_out, "mulran.yaml"), "w") as f:
         yaml.safe_dump(info, f, sort_keys=False, default_flow_style=None)
+    if osp.exists(seq_out):
+        shutil.rmtree(seq_out)
+    os.rename(tmp_out, seq_out)
 
-    print(f"  -> {seq_out}: {nb_written} radar scans ({nb_before} before and {nb_after} after "
-          f"the ground truth, left out of the evaluation), {len(imu)} IMU samples")
+    print(f"  -> {seq_out}: {len(frame_times_us)} radar scans, {len(imu)} IMU samples")
+    print(f"  ground truth for {covered.sum()} scans ({nb_before} scans before it, {nb_after} after)")
     if len(gaps):
-        stopped = gaps[:, 1] < 0.05
+        still = gaps[:, 1] < 0.05
         print(f"  ground truth: {len(gaps)} gaps over {GT_GAP_WARN}s (longest "
-              f"{gaps[:, 0].max():.2f}s), {stopped.sum()} of them while stopped; poses are "
+              f"{gaps[:, 0].max():.2f}s), {still.sum()} of them while stopped; poses are "
               "interpolated across them")
         # A long gap with motion can't be interpolated reliably (a short one at speed is fine)
-        for d, tr, r in gaps[(gaps[:, 0] > 1.0) & ~stopped]:
+        for d, tr, r in gaps[(gaps[:, 0] > 1.0) & ~still]:
             print(f"  WARNING: {d:.1f}s ground-truth gap with {tr:.1f}m / {r:.1f}deg of motion, "
                   "the interpolated poses in it are unreliable")
-    return seq_id
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Convert MulRan sequences into the Boreas layout read by pyboreas.")
+        description="Convert MulRan sequences for the mulran dataset adapter.")
     parser.add_argument("-i", "--input", nargs="+", required=True,
                         help="MulRan sequence folder(s), or folder(s) containing them")
     parser.add_argument("-o", "--output", required=True,
-                        help="Output root folder (the Boreas 'data folder')")
+                        help="Output folder, one subfolder per sequence")
     parser.add_argument("-c", "--calib", default=None,
                         help="MulRan calib_base2radar.txt (default: looked up in the sequence "
                              "folder and its parents)")
-    parser.add_argument("-n", "--name", default=None,
-                        help="Output sequence name (single input only; must start with "
-                             "'boreas-YYYY' for boreas_player and the batch/eval scripts)")
     parser.add_argument("--overwrite", action="store_true",
                         help="Redo sequences already present in the output folder")
     args = parser.parse_args()
 
-    seqs = find_sequences(args.input)
-    if args.name and len(seqs) > 1:
-        raise SystemExit("--name can only be used with a single sequence.")
     os.makedirs(args.output, exist_ok=True)
-    done = [(osp.basename(s), convert_sequence(s, args.output, args.calib, args.name, args.overwrite))
-            for s in seqs]
-    print("\nConverted sequences:")
-    for mulran_name, seq_id in done:
-        print(f"  {mulran_name} -> {seq_id}")
+    for seq_dir in find_sequences(args.input):
+        convert_sequence(seq_dir, args.output, args.calib, args.overwrite)
 
 
 if __name__ == "__main__":

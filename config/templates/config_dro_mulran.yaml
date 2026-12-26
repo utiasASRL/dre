@@ -1,6 +1,6 @@
 # DRO preset for MulRan (Navtech CIR204-H, 4 Hz, 400 azimuths, sawtooth chirp: no up/down
-# chirp alternation, hence no Doppler velocity cost), for sequences converted to the Boreas
-# layout with prepare_mulran.py. To use it, copy it over config/config_dro.yaml.
+# chirp alternation, hence no Doppler velocity cost), for sequences converted with
+# prepare_mulran.py. To use it, copy it over config/config_dro.yaml.
 # The radar calibration is the global one of prepare_mulran.py (estimated with
 # calibrate_mulran.py on DCC01 + Riverside01).
 # Only the parameters used without Doppler are set: the Doppler-only ones (the gp and
@@ -41,11 +41,11 @@ radar:
   del_f: 893.0E6
   ft: 76.04E9
   meas_freq: 1600.0
-  # Global calibration; same value as calib/misc_calibrations.yaml in the converted sequences
+  # Global calibration; same value as radar_offset in the mulran.yaml of the converted sequences
   range_offset: -0.367
   # Global calibration (Riverside01's ground truth, within 0.04% of the 200 m / 3360 bins
-  # spec). Only sizes the start-up warm-up: boreas_player publishes the value from each
-  # sequence's calib/misc_calibrations.yaml
+  # spec). Only sizes the start-up warm-up: dataset_player publishes the value from each
+  # sequence's mulran.yaml
   resolution: 0.0594974
   doppler_enabled: false
   nb_azimuths: 400
