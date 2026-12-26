@@ -56,12 +56,17 @@ estimation:
   gyro_bias_trim_end: 2.0
   gyro_bias_steady_bin: 0.5
   gyro_bias_max_dev: 8.7E-4 # 0.05 deg/s
+  # Also estimate the position at the beginning of each scan (a correction of the end of the previous
+  # scan's estimate), so that the scans after a bad estimate can correct it. Prior: a correction of
+  # 0.1 m costs position_prior times the direct cost (quadratic)
+  position_state: true
+  position_prior: 0.005
   # Rejection of the Doppler sectors inconsistent with the predicted ego-motion (e.g. moving vehicles)
   doppler_outlier_rejection: true
   doppler_outlier_tol_vel: 2.6 # Max radial velocity difference (m/s) between a sector and the prediction to be kept
   # Fade-out of the Doppler cost at low speed: its weight goes from 0 at doppler_fade_min_vel to
   # 1 at doppler_fade_max_vel (m/s, predicted speed; both 0: no fade-out). Not needed with
-  # doppler.static_mask
+  # doppler.static_mask, and can diverge with position_state
   doppler_fade_min_vel: 0.0
   doppler_fade_max_vel: 0.0
 gp:

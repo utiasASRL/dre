@@ -44,6 +44,8 @@ estimation:
   estimate_vy_bias: true
   estimate_gyro_bias: true
   use_gyro: true
+  # Position at the beginning of each scan in the state: not tested on CANOE
+  position_state: false
   vy_bias_prior: 0.11
   min_time_bias_init: 1.0
   # Gyro bias (if estimate_gyro_bias): mean gyro of the stops of at least gyro_bias_min_stop s

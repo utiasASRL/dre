@@ -26,15 +26,22 @@ class MotionModel:
 
 
 class ConstVelConstW(MotionModel):
-    def __init__(self, device='cpu'):
-        super().__init__(3, device)
+    # With position_scale > 0, the state also has the position (2,) at t0, in units of position_scale (m),
+    # between the velocity and the angular velocity (always last)
+    def __init__(self, device='cpu', position_scale=0.0):
+        super().__init__(5 if position_scale > 0.0 else 3, device)
+        self.position_scale = position_scale
+        if position_scale > 0.0:
+            self.d_offset = torch.cat((torch.zeros((2, 2)), position_scale * torch.eye(2), torch.zeros((2, 1))), dim=1).to(device)
 
     # Make sure that state and azimuths are torch tensors
     def getVelPosRot(self, state, with_jac = False):
         with torch.no_grad():
             # The state is an array of size 2. Duplicate it for each azimuth
-            rot = state[2]*self.time.unsqueeze(1)
+            rot = state[-1]*self.time.unsqueeze(1)
             pos = torch.stack((state[0]*self.time, state[1]*self.time), dim=1).unsqueeze(2)
+            if self.position_scale > 0.0:
+                pos = pos + (self.d_offset @ state).reshape(1, 2, 1)
             vel = state[:2].unsqueeze(0).unsqueeze(2).clone()
 
             # Transform the velocities to body centric
@@ -52,17 +59,19 @@ class ConstVelConstW(MotionModel):
             d_rot_d_state = torch.zeros((self.num_steps, 1, 1), device=self.device)
             d_rot_d_state[:, :, 0] = self.time.unsqueeze(1)
 
-            d_pos_d_state = torch.zeros((self.num_steps, 2, 3), device=self.device)
+            d_pos_d_state = torch.zeros((self.num_steps, 2, self.state_size), device=self.device)
             d_pos_d_state[:, 0, 0] = self.time
             d_pos_d_state[:, 1, 1] = self.time
+            if self.position_scale > 0.0:
+                d_pos_d_state = d_pos_d_state + self.d_offset
 
-            d_vel_body_d_state = torch.empty((self.num_steps, 2, 3), device=self.device)
+            d_vel_body_d_state = torch.zeros((self.num_steps, 2, self.state_size), device=self.device)
             d_vel_body_d_state[:, 0, 0] = c_rot.squeeze()
             d_vel_body_d_state[:, 0, 1] = s_rot.squeeze()
             d_vel_body_d_state[:, 1, 0] = -s_rot.squeeze()
             d_vel_body_d_state[:, 1, 1] = c_rot.squeeze()
-            d_vel_body_d_state[:, 0, 2] = vy_c_rot.squeeze()*self.time -vx_s_rot.squeeze()*self.time
-            d_vel_body_d_state[:, 1, 2] = -vx_c_rot.squeeze()*self.time -vy_s_rot.squeeze()*self.time
+            d_vel_body_d_state[:, 0, -1] = vy_c_rot.squeeze()*self.time -vx_s_rot.squeeze()*self.time
+            d_vel_body_d_state[:, 1, -1] = -vx_c_rot.squeeze()*self.time -vy_s_rot.squeeze()*self.time
 
             return vel_body, d_vel_body_d_state, pos, d_pos_d_state, rot, d_rot_d_state
 
@@ -70,12 +79,19 @@ class ConstVelConstW(MotionModel):
     def getPosRotSingleHost(self, state, time):
         state = np.asarray(state, dtype=np.float32)
         local_time = self.getLocalTime(time)
-        return np.array([state[0]*local_time, state[1]*local_time], dtype=np.float32), np.float32(state[2]*local_time)
+        pos = np.array([state[0]*local_time, state[1]*local_time], dtype=np.float32)
+        if self.position_scale > 0.0:
+            pos = pos + np.float32(self.position_scale) * state[2:4]
+        return pos, np.float32(state[-1]*local_time)
 
 
 class ConstBodyVelGyro(MotionModel):
-    def __init__(self, device='cpu'):
-        super().__init__(2, device)
+    # With position_scale > 0, the state also has the position (2,) at t0, in units of position_scale (m)
+    def __init__(self, device='cpu', position_scale=0.0):
+        super().__init__(4 if position_scale > 0.0 else 2, device)
+        self.position_scale = position_scale
+        if position_scale > 0.0:
+            self.d_offset = torch.cat((torch.zeros((2, 2)), position_scale * torch.eye(2)), dim=1).to(device)
 
         self.initialised = False
 
@@ -145,19 +161,23 @@ class ConstBodyVelGyro(MotionModel):
         with torch.no_grad():
             # The state is an array of size 2. Duplicate it for each azimuth
             rot = self.r.unsqueeze(1)
-            body_vel = state.unsqueeze(0)
+            body_vel = state[:2].unsqueeze(0)
             pos = self.R_integral @ body_vel.unsqueeze(2)
+            if self.position_scale > 0.0:
+                pos = pos + (self.d_offset @ state).reshape(1, 2, 1)
 
             if not with_jac:
                 return body_vel, pos, rot
 
             d_rot_d_state = None
 
-            d_vel_body_d_state = torch.zeros((1, 2, 2), device=self.device)
+            d_vel_body_d_state = torch.zeros((1, 2, self.state_size), device=self.device)
             d_vel_body_d_state[:, 0, 0] = 1.0
             d_vel_body_d_state[:, 1, 1] = 1.0
 
             d_pos_d_state = self.R_integral
+            if self.position_scale > 0.0:
+                d_pos_d_state = torch.nn.functional.pad(self.R_integral, (0, 2)) + self.d_offset
 
             return body_vel, d_vel_body_d_state, pos, d_pos_d_state, rot, d_rot_d_state
 
@@ -170,4 +190,7 @@ class ConstBodyVelGyro(MotionModel):
         if len(times) == 0 or times[-1] != time:
             times = np.concatenate((times, [time]))
         r, R_integral = self.integrate(times, self.t0)
-        return R_integral[-1] @ state, r[-1]
+        pos = R_integral[-1] @ state[:2]
+        if self.position_scale > 0.0:
+            pos = pos + np.float32(self.position_scale) * state[2:]
+        return pos, r[-1]

@@ -15,6 +15,10 @@ direct:
   min_range: 4.0
 estimation:
   use_gyro: true
+  # Also estimate the position at the beginning of each scan (a correction of the end of the previous
+  # scan's estimate). Prior: a correction of 0.1 m costs position_prior times the direct cost (quadratic)
+  position_state: true
+  position_prior: 0.005
   # The Xsens gyro has a ~0.1-0.15 deg/s yaw bias, and DRO's rotation comes from the
   # integrated gyro. The bias is re-estimated whenever the vehicle is stopped (each
   # converted sequence starts with the vehicle parked, for 4.3-9.3 s: the default

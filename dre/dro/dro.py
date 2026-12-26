@@ -28,15 +28,22 @@ kDefaultDroOpts = {
         'gyro_bias_trim_end': 2.0,
         'gyro_bias_steady_bin': 0.5,
         'gyro_bias_max_dev': 8.7e-4,  # 0.05 deg/s
+        # Also estimate the position at the beginning of the scan (a correction of the end of the previous
+        # scan's estimate) in the joint registration, so that the scans after a bad estimate can correct it.
+        # Prior: a correction of 0.1 m costs position_prior times the direct cost at the prediction (quadratic).
+        # Mostly of use with Doppler: without it, the velocity can already compensate for part of the position
+        'position_state': True,
+        'position_prior': 0.005,
         # Rejection of the Doppler sectors inconsistent with the ego-motion (e.g. moving vehicles)
         'doppler_outlier_rejection': False,
         'doppler_outlier_tol_vel': 2.6,
         # Fade-out of the Doppler cost at low speed, where it carries little information
         # and is biased towards zero: in the joint Doppler + direct registration, the
         # Doppler cost is weighted by 0 below doppler_fade_min_vel (m/s) of predicted
-        # speed, 1 above doppler_fade_max_vel, linearly in between (both 0: no fade-out)
-        'doppler_fade_min_vel': 1.0,
-        'doppler_fade_max_vel': 2.0,
+        # speed, 1 above doppler_fade_max_vel, linearly in between (both 0: no fade-out).
+        # Replaced by doppler.static_mask, and can diverge with position_state
+        'doppler_fade_min_vel': 0.0,
+        'doppler_fade_max_vel': 0.0,
     },
     'gp': {
         'lengthscale_az': 2.0,
@@ -70,7 +77,7 @@ kDefaultDroOpts = {
         # linearly in between (both 0: full effect at all speeds).
         # The mask is also faded out when it would leave too little of the Doppler signal: full effect if it keeps
         # more than static_mask_max_kept of it, none below static_mask_min_kept (both 0: disabled)
-        'static_mask': False,
+        'static_mask': True,
         'static_map_alpha': 0.01,
         'static_mask_low': 0.2,
         'static_mask_high': 0.4,
@@ -378,13 +385,16 @@ class Dro():
             self.kImgPadding = 200
             self.kUndistortionSteps = 1
             self.kOptFirstStep = 0.1
+            # Unit (m) of the position in the state
+            self.kPositionScale = 0.1
 
             # Load the motion model
             self.use_gyro = opts['estimation']['use_gyro']
-            if self.use_gyro:
-                self.motion_model = ConstBodyVelGyro(device=self.device)
-            else:
-                self.motion_model = ConstVelConstW(device=self.device)
+            self.position_state = bool(opts['estimation']['position_state'])
+            self.position_prior = float(opts['estimation']['position_prior'])
+            motion_model = ConstBodyVelGyro if self.use_gyro else ConstVelConstW
+            self.motion_model = motion_model(device=self.device,
+                                             position_scale=self.kPositionScale if self.position_state else 0.0)
 
             self.offset = opts['radar']['range_offset']
 
@@ -529,6 +539,7 @@ class Dro():
         self.cumulativeImage = torch.compile(cumulativeImage)
         self.dopplerOutlierWeights = torch.compile(dopplerOutlierWeights, dynamic=True)
         self.solverIteration = torch.compile(self.solverIteration, dynamic=True)
+        self.directCost = torch.compile(self.directCost, dynamic=True)
 
 
     # Runs a few synthetic scans so that the compilation happens during initialisation
@@ -635,6 +646,9 @@ class Dro():
                 self.current_pos = self.current_pos + np.array([[c, -s], [s, c]]) @ frame_pos.astype(np.float64)
                 self.current_rot = self.current_rot + float(frame_rot)
                 move_theta = self.localMapTheta(frame_pos, frame_rot)
+                # The position correction is part of the pose above: none predicted for this scan
+                if self.position_state:
+                    self.state_init[2:4] = 0.0
 
             # Motion model of the scan from the IMU data
             if self.use_gyro:
@@ -735,7 +749,13 @@ class Dro():
 
             # Update the gyro bias if needed
             if self.estimate_gyro_bias and self.step_counter > 0:
-                self.updateGyroBias(float(np.linalg.norm(result_host[:2])), timestamps, imu_data)
+                motion_vel = result_host[:2]
+                if self.position_state:
+                    # The position correction can take part of a slow motion: count it, so that the vehicle
+                    # creeping isn't taken for a stop
+                    scan_time = (float(timestamps[-1]) - float(timestamps[0])) * 1e-6
+                    motion_vel = motion_vel + self.motion_model.position_scale * result_host[2:4] / scan_time
+                self.updateGyroBias(float(np.linalg.norm(motion_vel)), timestamps, imu_data)
 
             self.state_init = result.clone()
             self.state_host = result_host
@@ -1105,16 +1125,25 @@ class Dro():
         return residual_direct, jacobian_direct
 
 
+    # Direct cost (sum of the cubed residuals) at the given state
+    def directCost(self, state, params):
+        return torch.sum(self.costFunctionAndJacobian(state, params, False, True)[0]**3)
+
+
     # One iteration of the gradient ascent: the state is reverted to the last increasing one (with a
     # halved step) if the cost decreased. Returns the evaluated state, the next one, the cost, the
-    # step size, the gradient, and the stop flags (before, after the step)
+    # step size, the gradient, and the stop flags (before, after the step). prior: weight of the prior on
+    # the position correction (if in the state)
     def solverIteration(self, state, prev_cost, step_quantum, last_state, last_grad, params,
-                        doppler, direct, remove_angular, step_tol, cost_tol):
+                        doppler, direct, remove_angular, step_tol, cost_tol, prior):
         res, jac = self.costFunctionAndJacobian(state, params, doppler, direct)
         if remove_angular:
             jac = jac[:, :-1]
         grad = 3*torch.sum(res.unsqueeze(-1)**2 * jac, 0)
         cost = torch.sum(res**3)
+        if self.position_state:
+            cost = cost - prior * torch.sum(state[2:4]**2)
+            grad = torch.cat((grad[:2], grad[2:4] - 2.0 * prior * state[2:4], grad[4:]))
 
         decreased = cost < prev_cost
         state = torch.where(decreased, last_state, state)
@@ -1159,10 +1188,14 @@ class Dro():
             step_quantum = torch.full((), self.kOptFirstStep, device=self.device)
             last_state = state_init.clone()
             last_grad = torch.zeros_like(state[:-1] if remove_angular else state)
+            # Weight of the prior on the position correction
+            prior = torch.zeros((), device=self.device)
+            if self.position_state and direct:
+                prior = self.position_prior * self.directCost(state, params)
             for i in range(nb_iter):
                 state, next_state, cost, step_quantum, last_grad, stops = self.solverIteration(
                     state, prev_cost, step_quantum, last_state, last_grad, params,
-                    doppler, direct, remove_angular, float(step_tol), float(cost_tol))
+                    doppler, direct, remove_angular, float(step_tol), float(cost_tol), prior)
                 last_state = state
                 stop_before_step, stop_after_step = stops.tolist()
                 if stop_before_step:
