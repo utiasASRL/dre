@@ -26,11 +26,11 @@ void subscribe(Sub & sub, Node * node, const std::string & topic, const rclcpp::
 
 }  // namespace detail
 
-// Subscribes a message_filters subscriber with the default QoS (reliable, volatile, depth 10)
+// Subscribes a message_filters subscriber with the default QoS (reliable, volatile) and the given queue depth
 template <typename Sub, typename Node>
-void subscribe(Sub & sub, Node * node, const std::string & topic)
+void subscribe(Sub & sub, Node * node, const std::string & topic, size_t depth = 10)
 {
-    detail::subscribe(sub, node, topic, rclcpp::QoS(10), 0);
+    detail::subscribe(sub, node, topic, rclcpp::QoS(depth), 0);
 }
 
 }  // namespace dre

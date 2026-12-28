@@ -26,7 +26,7 @@ from radar_datasets import open_sequence
 
 # Shared voxel map reader, next to this script once installed
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "ba"))
-from voxel_map_io import load_voxel_map, rasterize, to_display, voxel_dict  # noqa: E402
+from voxel_map_io import load_voxel_map, map_files, rasterize, to_display, voxel_dict  # noqa: E402
 
 # init_mode="auto": pause between chunk publishes so they're visible one-by-one in
 # rviz instead of flashing by faster than the eye can follow.
@@ -181,7 +181,7 @@ class InitialPoseSelectorNode(Node):
             self.get_logger().info(
                 f"init_mode='gt'. Waiting for DRO to compute its origin from the ground truth in {self.gt_data_path_}")
             try:
-                voxel_map = load_voxel_map(self.map_path_)
+                voxel_map = load_voxel_map(map_files(self.map_path_)[0])
                 self.map_seq_ = voxel_map.sequence_id
                 self.map_first_pose_ = voxel_map.poses[0]
                 self.map_gt_ = load_gt(self.gt_data_path_, self.map_seq_)
