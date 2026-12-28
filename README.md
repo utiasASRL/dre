@@ -372,11 +372,6 @@ These DRO options are off in `config/config_dro.yaml` and in every template exce
 - `estimation.doppler_fade_min_vel`, `estimation.doppler_fade_max_vel`: fade-out of the Doppler cost at low speed. Replaced by `doppler.static_mask`, and can diverge with `position_state`.
 - `direct.gp_intensity`: direct cost and local map built from the GP-smoothed Doppler images instead of the raw scan.
 
-These settings are still in some of the DRO configs, but no code reads them:
-
-- `estimation.min_time_bias_init`
-- `log.display`, `log.save_images`, `log.save_scans`, `log.max_scan_range`, `log.verbose`
-
 ### TODOs
 
 - [ ] Making the dense loop registration refinement faster !! (need to profile first)

@@ -11,7 +11,6 @@ kDefaultDroOpts = {
         'estimate_gyro_bias': False,
         'estimate_vy_bias': False,
         'vy_bias_prior': 0.0,
-        'min_time_bias_init': 1.0,
         'T_axle_radar': np.eye(4),
         # Gyro bias estimation on stops: once the estimated velocity has stayed below
         # gyro_bias_max_vel (m/s) for at least gyro_bias_min_stop (s), the bias is the mean

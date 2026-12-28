@@ -43,7 +43,6 @@ estimation:
   estimate_gyro_bias: true
   use_gyro: true
   vy_bias_prior: 0.11
-  min_time_bias_init: 1.0
   # Gyro bias (if estimate_gyro_bias): mean gyro of the stops of at least gyro_bias_min_stop s
   # (velocity < gyro_bias_max_vel), over their last gyro_bias_max_stop s at most, without the
   # first gyro_bias_trim_start s and last gyro_bias_trim_end s, and only if the gyro is steady
