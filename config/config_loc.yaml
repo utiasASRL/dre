@@ -1,4 +1,5 @@
-# map_path: voxel_map.bin from dr_ba (output/ba/<seq>/) or mapping_node (output/maps/<seq>/)
+# map_path: voxel_map.bin from dr_ba (output/ba/<seq>/) or mapping_node (output/maps/<seq>/), or
+# a folder of them (DRTR submaps, output/poses/<seq>/drtr/ from submap_node)
 map_path: /home/asrl/ros2_ws/src/dre/output/maps/boreas-2025-02-22-12-18/voxel_map.bin
 
 # Localization visualization parameters

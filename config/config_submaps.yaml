@@ -1,0 +1,7 @@
+# DRTR teach submaps (submap_node, build_submaps.py). A new submap is made from a frame when any
+# of the first three is met, relative to the last submap.
+min_score: 0.95        # cosine similarity of the blurred local maps below this
+max_translation: 100.0 # m travelled
+max_rotation: 90.0     # deg turned
+blur_sigma: 3.0        # pixels, Gaussian blur of the local maps (kernel size ceil(6 * sigma) | 1)
+map_res: 1.0           # m, voxel size of the submaps

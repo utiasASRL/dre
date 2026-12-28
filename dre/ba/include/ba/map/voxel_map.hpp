@@ -19,7 +19,7 @@ public:
 	using Coord = std::pair<double, double>;
 
 	explicit VoxelMap(double res);
-	explicit VoxelMap(const std::string& filepath);
+	explicit VoxelMap(const std::string& filepath, bool load_voxels = true);
 
 	// Convert world coordinates (meters) to voxel indices
 	Index index(double x, double y) const;
@@ -85,7 +85,8 @@ public:
 	//   num_poses x (int64 timestamp_us, double x, double y, double yaw)
 	//   num_voxels x (int32 x, int32 y, double intensity)
 	void save_to_file(const std::string& filepath) const;
-	void load_from_file(const std::string& filepath);
+	// Without load_voxels, only the sequence ID, resolution and poses are read
+	void load_from_file(const std::string& filepath, bool load_voxels = true);
 
 	void clear_pose_data() {
 		pose_timestamps_.clear();

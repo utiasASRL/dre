@@ -59,6 +59,12 @@ kDefaultDroOpts = {
         'local_map_res': 0.1,
         'max_local_map_range': 120.0,
         'local_map_update_alpha': 0.1,
+        # Speed (m/s) up to which the local map update weight grows linearly from 0 to
+        # 'local_map_update_alpha' (constant weight if 0)
+        'local_map_alpha_ramp_vel': 0.0,
+        # With Doppler, use the Doppler GP-smoothed up/down-chirp images (each azimuth from its
+        # own chirp) for the direct cost and the local map instead of the raw scan
+        'gp_intensity': False,
     },
     'doppler': {
         'min_range': 4.0,
@@ -349,6 +355,7 @@ class Dro():
             # Some hardcoded parameters
             self.kImgPadding = 200
             self.kUndistortionSteps = 1
+            self.gp_intensity = bool(opts['direct']['gp_intensity'])
             self.kOptFirstStep = 0.1
 
             # Load the motion model
@@ -414,6 +421,11 @@ class Dro():
             self.local_map_polar = torch.stack((torch.atan2(Y, X), torch.sqrt(X**2 + Y**2)), dim=2).float()
 
             self.alpha = float(opts['direct']['local_map_update_alpha'])
+            self.alpha_ramp_vel = float(opts['direct']['local_map_alpha_ramp_vel'])
+            if self.alpha_ramp_vel < 0.0:
+                raise ValueError("'direct.local_map_alpha_ramp_vel' must not be negative")
+            # Tensor so that a weight changing every scan does not recompile the fusion
+            self.alpha_t = torch.tensor(self.alpha, device=self.device)
 
             self.max_range_local_map = np.sqrt(2)*max_local_map_range
 
@@ -616,7 +628,19 @@ class Dro():
                 self.temp_even_img_sparse = self.temp_even_img[self.doppler_az_ids_sparse, self.doppler_bin_vec_sparse]
 
             ### Preparation for the direct cost
-            self.polar_intensity = self.normalisedIntensity(polar[:, :max(self.max_id, self.max_range_idx_direct)])
+            nb_intensity_cols = max(self.max_id, self.max_range_idx_direct)
+            if self.use_doppler and self.gp_intensity:
+                width = self.max_range_idx + 1 - self.min_range_idx
+                cols = slice(self.kImgPadding, self.kImgPadding + width)
+                gp = torch.empty_like(self.odd_bias[:, cols])
+                gp[::2] = self.temp_even_img[::2, cols]
+                gp[1::2] = self.odd_bias[1::2, cols]
+                self.polar_intensity = torch.zeros((self.nb_azimuths, max(nb_intensity_cols, self.max_range_idx + 1)),
+                                                   device=self.device)
+                self.polar_intensity[:, self.min_range_idx:self.max_range_idx + 1] = gp
+                self.polar_intensity = self.polar_intensity[:, :nb_intensity_cols]
+            else:
+                self.polar_intensity = self.normalisedIntensity(polar[:, :nb_intensity_cols])
             ids = torch.nonzero(self.polar_intensity[:, self.min_range_idx_direct:self.max_range_idx_direct])
             self.direct_az_ids_sparse = ids[:, 0]
             self.direct_r_ids_sparse = ids[:, 1] + self.min_range_idx_direct
@@ -1093,8 +1117,13 @@ class Dro():
             coords = self.undistortionCoords(self.azimuths, self.undistortion_ranges, pos_x, pos_y,
                                              -scan_rot.reshape((-1, 1)), self.kUndistortionSteps, res)
             polar_target, shifted = self.undistortedPolar(self.polar_intensity[:, :self.max_id], per_line_shift, coords)
+            alpha = self.alpha
+            if self.alpha_ramp_vel > 0.0:
+                speed = float(np.linalg.norm(self.state_host[:2]))
+                alpha *= min(speed / self.alpha_ramp_vel, 1.0)
+            self.alpha_t.fill_(alpha)
             self.local_map = self.fuseLocalMap(self.local_map, polar_target, self.local_map_polar, self.azimuths,
-                                               res, self.alpha, self.step_counter == 0)
+                                               res, self.alpha_t, self.step_counter == 0)
 
             # Local map at the scan timestamp
             local_map = self.localMapImage(self.local_map, stamp_theta).cpu().numpy()
