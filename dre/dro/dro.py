@@ -20,14 +20,21 @@ kDefaultDroOpts = {
         # can yaw at standstill, e.g. steering, before the velocity estimate sees it move).
         # The window is only used if it is steady: no gyro_bias_steady_bin (s) bin's mean
         # deviates from the median of the bins' means by more than gyro_bias_max_dev (rad/s).
+        # Its linear trend must also change the yaw rate by less than gyro_bias_max_drift (rad/s) over
+        # the window (vehicle still settling after a turn).
+        # The stop that the sequence starts with (the vehicle has not moved yet) is different: the
+        # vehicle is already settled, so gyro_bias_min_stop_start (s) is enough, nothing is trimmed at its
+        # beginning, and the trend is not checked (too noisy on such short windows).
         # The bias is then kept constant until the next stop.
         'gyro_bias_max_vel': 0.1,
-        'gyro_bias_min_stop': 4.0,
+        'gyro_bias_min_stop': 6.0,
+        'gyro_bias_min_stop_start': 4.0,
         'gyro_bias_max_stop': 13.0,
         'gyro_bias_trim_start': 1.0,
         'gyro_bias_trim_end': 2.0,
         'gyro_bias_steady_bin': 0.5,
         'gyro_bias_max_dev': 8.7e-4,  # 0.05 deg/s
+        'gyro_bias_max_drift': 5.2e-4,  # 0.03 deg/s
         # Also estimate the position at the beginning of the scan (a correction of the end of the previous
         # scan's estimate) in the joint registration, so that the scans after a bad estimate can correct it.
         # Prior: a correction of 0.1 m costs position_prior times the direct cost at the prediction (quadratic).
@@ -403,6 +410,11 @@ class Dro():
             self.kOptFirstStep = 0.1
             # Unit (m) of the position in the state
             self.kPositionScale = 0.1
+            # Until the vehicle has moved, it is considered stopped below this factor times
+            # gyro_bias_max_vel and within this distance (m) of the first scan: the estimates of a
+            # vehicle parked at the start are noisier, and a single one must not end the stop
+            self.kStartStopVelFactor = 2.0
+            self.kStartStopMaxDist = 0.5
 
             # Load the motion model
             self.use_gyro = opts['estimation']['use_gyro']
@@ -1001,6 +1013,8 @@ class Dro():
                 # the stop (times in us, yaw rates), whether the stop gave a bias yet, and the
                 # number of its windows rejected as unsteady
                 self.stop_start = None
+                # Whether the vehicle has moved since the beginning of the sequence
+                self.has_moved = False
                 self.stop_gyro_t = []
                 self.stop_gyro_w = []
                 self.stop_bias_set = False
@@ -1018,13 +1032,20 @@ class Dro():
     # Gyro bias estimation on stops (see the gyro_bias_* options)
     def updateGyroBias(self, velocity_norm, timestamps, imu_data):
         est = self.opts['estimation']
-        if velocity_norm >= est['gyro_bias_max_vel']:
+        if self.has_moved:
+            moving = velocity_norm >= est['gyro_bias_max_vel']
+        else:
+            # The first estimate is the least accurate (local map of a single scan): not used
+            moving = self.step_counter > 1 and (velocity_norm >= self.kStartStopVelFactor * est['gyro_bias_max_vel']
+                                                or np.linalg.norm(self.current_pos) > self.kStartStopMaxDist)
+        if moving:
             if (self.stop_bias_set or self.nb_unsteady_windows) and not self.warming_up:
                 self.node.get_logger().info(
                     f"Gyro bias {np.degrees(self.gyr_bias):+.4f} deg/s "
-                    f"({'updated' if self.stop_bias_set else 'kept'}; stop of "
+                    f"({'updated' if self.stop_bias_set else 'kept'}; {'stop' if self.has_moved else 'initial stop'} of "
                     f"{(self.stop_gyro_t[-1] - self.stop_start) * 1e-6:.1f} s, "
                     f"{self.nb_unsteady_windows} unsteady windows)")
+            self.has_moved = True
             self.stop_start = None
             self.stop_gyro_t, self.stop_gyro_w = [], []
             self.stop_bias_set = False
@@ -1047,9 +1068,11 @@ class Dro():
         first = int(np.searchsorted(self.stop_gyro_t, window_start))
         del self.stop_gyro_t[:first], self.stop_gyro_w[:first]
 
-        if (scan_end - self.stop_start) * 1e-6 < est['gyro_bias_min_stop']:
+        # The stop that the sequence starts with: already settled
+        start_stop = not self.has_moved
+        if (scan_end - self.stop_start) * 1e-6 < est['gyro_bias_min_stop_start' if start_stop else 'gyro_bias_min_stop']:
             return
-        lo = window_start + int(est['gyro_bias_trim_start'] * 1e6)
+        lo = window_start + (0 if start_stop else int(est['gyro_bias_trim_start'] * 1e6))
         hi = scan_end - int(est['gyro_bias_trim_end'] * 1e6)
         t = np.asarray(self.stop_gyro_t)
         keep = (t >= lo) & (t <= hi)
@@ -1063,6 +1086,11 @@ class Dro():
         if np.count_nonzero(valid) > 1:
             bin_means = np.bincount(bins, weights=w)[valid] / counts[valid]
             if np.max(np.abs(bin_means - np.median(bin_means))) > est['gyro_bias_max_dev']:
+                self.nb_unsteady_windows += 1
+                return
+        if not start_stop and len(t) > 2:
+            slope = np.polyfit((t - lo) * 1e-6, w, 1)[0]
+            if abs(slope) * (t[-1] - t[0]) * 1e-6 > est['gyro_bias_max_drift']:
                 self.nb_unsteady_windows += 1
                 return
         self.gyr_bias = float(np.mean(w))

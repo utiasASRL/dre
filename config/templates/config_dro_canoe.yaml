@@ -51,15 +51,19 @@ estimation:
   # Gyro bias (if estimate_gyro_bias): mean gyro of the stops of at least gyro_bias_min_stop s
   # (velocity < gyro_bias_max_vel), over their last gyro_bias_max_stop s at most, without the
   # first gyro_bias_trim_start s and last gyro_bias_trim_end s, and only if the gyro is steady
-  # (gyro_bias_steady_bin s bins within gyro_bias_max_dev rad/s of their median); kept
-  # constant until the next stop
+  # (gyro_bias_steady_bin s bins within gyro_bias_max_dev rad/s of their median, linear trend
+  # below gyro_bias_max_drift rad/s over the window); kept constant until the next stop.
+  # If the sequence starts with a stop, gyro_bias_min_stop_start s of it are enough, without the
+  # trim at its beginning and the check of the trend (the vehicle is already settled)
   gyro_bias_max_vel: 0.1
-  gyro_bias_min_stop: 4.0
+  gyro_bias_min_stop: 6.0
+  gyro_bias_min_stop_start: 4.0
   gyro_bias_max_stop: 13.0
   gyro_bias_trim_start: 1.0
   gyro_bias_trim_end: 2.0
   gyro_bias_steady_bin: 0.5
   gyro_bias_max_dev: 8.7E-4 # 0.05 deg/s
+  gyro_bias_max_drift: 5.2E-4 # 0.03 deg/s
   # Rejection of the Doppler sectors inconsistent with the predicted ego-motion (e.g. moving vehicles)
   doppler_outlier_rejection: true
   doppler_outlier_tol_vel: 2.6 # Max radial velocity difference (m/s) between a sector and the prediction to be kept
