@@ -439,6 +439,11 @@ private:
 
         YAML::Node config = YAML::LoadFile(config_file);
         map_path_ = config["map_path"].as<std::string>();
+        const std::string loc_mode = config["loc_mode"].as<std::string>("global");
+        if (loc_mode != "global" && loc_mode != "teach_and_repeat") {
+            throw std::runtime_error("loc_mode must be 'global' or 'teach_and_repeat', not '" + loc_mode + "'");
+        }
+        teach_and_repeat_ = loc_mode == "teach_and_repeat";
         search_window_ = config["search_window"].as<int>(search_window_);
         angle_weight_ = config["angle_weight"].as<double>(angle_weight_);
         num_threads_ = config["num_threads"].as<int>();
@@ -475,8 +480,8 @@ private:
             if (map.poses().empty()) ref_poses_.push_back({0, lgmath::se2::Transformation(), k});
         }
         maps_.resize(map_files_.size());
-        RCLCPP_INFO(get_logger(), "Map: %zu voxel maps with %zu poses, built from '%s'", map_files_.size(),
-                    ref_poses_.size(), map_sequence_id_.c_str());
+        RCLCPP_INFO(get_logger(), "Map: %zu voxel maps with %zu poses, built from '%s'; %s mode", map_files_.size(),
+                    ref_poses_.size(), map_sequence_id_.c_str(), teach_and_repeat_ ? "teach_and_repeat" : "global");
     }
 
     // Voxel map k, loaded on first use; only those of the poses within the search window are kept
@@ -494,10 +499,10 @@ private:
     }
 
     // Index of the map pose closest to the pose (translation plus angle_weight times rotation of their
-    // relative pose), within search_window of the last one, or among all of them the first time
+    // relative pose), among all of them, or in teach_and_repeat mode within search_window of the last one
     size_t closest_ref(const lgmath::se2::Transformation& pose) {
         size_t begin = 0, end = ref_poses_.size();
-        if (has_ref_) {
+        if (teach_and_repeat_ && has_ref_) {
             const size_t w = static_cast<size_t>(search_window_);
             begin = ref_ > w ? ref_ - w : 0;
             end = std::min(end, ref_ + w + 1);
@@ -684,6 +689,7 @@ private:
     bool has_ref_ = false;
     int search_window_ = 5;      // map poses searched on each side of the last one
     double angle_weight_ = 7.0;  // m / rad, weight of the rotation in the pose distance
+    bool teach_and_repeat_ = false;
     std::string map_sequence_id_;
     std::ofstream rel_out_;
     std::unique_ptr<drl::Localizer> localizer_;

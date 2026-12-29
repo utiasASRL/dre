@@ -5,6 +5,7 @@
 # map_path: the drtr/ folder of a teach run made with submap_node (or a Dr-BA voxel_map.bin)
 map_path: /path/to/output/poses/<teach_sequence>/drtr
 
+loc_mode: teach_and_repeat  # the repeat follows the teach route ('global' for any route, see config_loc.yaml)
 search_window: 5   # map poses searched on each side of the last reference pose
 angle_weight: 7.0  # m / rad, weight of the rotation in the pose distance
 

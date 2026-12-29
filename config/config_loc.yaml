@@ -2,6 +2,13 @@
 # a folder of them (DRTR submaps, output/poses/<seq>/drtr/ from submap_node)
 map_path: /home/asrl/ros2_ws/src/dre/output/maps/boreas-2025-02-22-12-18/voxel_map.bin
 
+# loc_mode: how the reference map pose of each frame is chosen (rel_loc.txt is relative to it; with a
+# folder of maps, it also chooses the one the frame is aligned to)
+#   global           - the closest one of the whole map, for any route within the mapped area
+#   teach_and_repeat - the closest one within search_window poses of the last one, for a run that follows
+#                      the route of the map's run (DRTR, see templates/config_loc_drtr.yaml)
+loc_mode: global
+
 # Localization visualization parameters
 loc_viz:
   scan_res: 0.1               # m / pixel — must match the scan publisher
