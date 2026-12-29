@@ -7,6 +7,8 @@ map_path: /path/to/output/poses/<teach_sequence>/drtr
 
 loc_mode: teach_and_repeat  # the repeat follows the teach route ('global' for any route, see config_loc.yaml)
 search_window: 5   # map poses searched on each side of the last reference pose
+start_window: 20   # first map poses searched for the first scan, as the repeat starts where the teach did;
+                   # 0: the whole map, to start anywhere (may pick the route's end if it ends at its start)
 angle_weight: 7.0  # m / rad, weight of the rotation in the pose distance
 
 # Localization visualization parameters

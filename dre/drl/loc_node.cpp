@@ -445,6 +445,7 @@ private:
         }
         teach_and_repeat_ = loc_mode == "teach_and_repeat";
         search_window_ = config["search_window"].as<int>(search_window_);
+        start_window_ = config["start_window"].as<int>(start_window_);
         angle_weight_ = config["angle_weight"].as<double>(angle_weight_);
         num_threads_ = config["num_threads"].as<int>();
         if (config["init_blur"]) {
@@ -499,13 +500,17 @@ private:
     }
 
     // Index of the map pose closest to the pose (translation plus angle_weight times rotation of their
-    // relative pose), among all of them, or in teach_and_repeat mode within search_window of the last one
+    // relative pose), among all of them, or in teach_and_repeat mode within search_window of the last one.
+    // There, the first one is among the first start_window poses: where the route ends at its start, the
+    // closest pose may be one of its end, and the window would then stay there.
     size_t closest_ref(const lgmath::se2::Transformation& pose) {
         size_t begin = 0, end = ref_poses_.size();
         if (teach_and_repeat_ && has_ref_) {
             const size_t w = static_cast<size_t>(search_window_);
             begin = ref_ > w ? ref_ - w : 0;
             end = std::min(end, ref_ + w + 1);
+        } else if (teach_and_repeat_ && start_window_ > 0) {
+            end = std::min(end, static_cast<size_t>(start_window_));
         }
         double best = std::numeric_limits<double>::infinity();
         for (size_t k = begin; k < end; ++k) {
@@ -688,6 +693,7 @@ private:
     size_t ref_ = 0;
     bool has_ref_ = false;
     int search_window_ = 5;      // map poses searched on each side of the last one
+    int start_window_ = 20;      // first map poses searched for the first scan, 0 for all of them
     double angle_weight_ = 7.0;  // m / rad, weight of the rotation in the pose distance
     bool teach_and_repeat_ = false;
     std::string map_sequence_id_;
