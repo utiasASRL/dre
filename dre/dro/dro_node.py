@@ -196,6 +196,11 @@ class DroNode(Node):
         self.seq_output_folder = os.path.join(self.output_path, seq_ID)
         self.get_logger().info(f"Creating output folder: {self.seq_output_folder}")
         os.makedirs(self.seq_output_folder, exist_ok=True)
+        # Record the resolution of the scans and the factor used with it, not the config's
+        beta_corr_fact = self.dro.betaCorrFact(radar_data['resolution'])
+        self.dro_opts_record['radar']['resolution'] = radar_data['resolution']
+        self.dro_opts_record['radar']['beta_corr_fact'] = beta_corr_fact
+        self.get_logger().info(f"Radar resolution {radar_data['resolution']} m, beta_corr_fact {beta_corr_fact}")
         with open(os.path.join(self.seq_output_folder, "dro_config.yaml"), 'w') as file:
             yaml.safe_dump(self.dro_opts_record, file, sort_keys=False)
 
@@ -246,7 +251,7 @@ class DroNode(Node):
 
     def radarCallback(self, image_msg, radar_info_msg):
         if self.initialized == False:
-            self.initialize({'sequence_id': radar_info_msg.sequence_id})
+            self.initialize({'sequence_id': radar_info_msg.sequence_id, 'resolution': radar_info_msg.resolution})
         polar_image = np.frombuffer(image_msg.data, dtype=np.float32).reshape((image_msg.height, image_msg.width))
         azimuths = np.asarray(radar_info_msg.azimuth, dtype=np.float32)
         timestamps = np.asarray(radar_info_msg.timestamps, dtype=np.int64)

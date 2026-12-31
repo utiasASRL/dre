@@ -61,6 +61,9 @@ kDefaultDroOpts = {
         'ft': 76.04e9,
         'meas_freq': 1600.0,
         'beta_corr_fact': 0.944,
+        # Factor for each range resolution (m) as {resolution: factor}, used instead of beta_corr_fact (for the
+        # datasets recorded with several radars). A scan whose resolution is not in the table is an error
+        'beta_corr_fact_by_resolution': None,
         'range_offset': -0.31,
         'nb_azimuths': None,
         'resolution': None,
@@ -461,8 +464,8 @@ class Dro():
             self.size_range = int(self.l_range)
 
             # Radar parameters (for the doppler and convolution)
-            df_dt = float(opts['radar']['del_f']) * float(opts['radar']['meas_freq'])
-            self.radar_beta = float(opts['radar']['beta_corr_fact']) * (float(opts['radar']['ft']) + float(opts['radar']['del_f'])/2.0) / df_dt
+            self.df_dt = float(opts['radar']['del_f']) * float(opts['radar']['meas_freq'])
+            self.radar_centre_freq = float(opts['radar']['ft']) + float(opts['radar']['del_f'])/2.0
 
             # Prepare the local_map
             local_map_res = float(opts['direct']['local_map_res'])
@@ -944,6 +947,18 @@ class Dro():
         return radar_data['chirps'][0] != radar_data['chirps'][1]
 
 
+    # Scale of the range correction for the vehicle's speed, for a radar with the given range resolution
+    def betaCorrFact(self, res):
+        table = self.opts['radar']['beta_corr_fact_by_resolution']
+        if not table:
+            return float(self.opts['radar']['beta_corr_fact'])
+        # Tight tolerance: radars with different factors can have close resolutions
+        for table_res, factor in table.items():
+            if np.isclose(res, float(table_res), rtol=0.0, atol=1e-5):
+                return float(factor)
+        raise ValueError(f"No factor for the radar resolution {res} m in 'radar.beta_corr_fact_by_resolution' ({table})")
+
+
     def initialize(self, radar_data):
         with torch.no_grad():
             self.initialized = True
@@ -951,6 +966,7 @@ class Dro():
             res = radar_data['resolution']
             self.res = res
             self.last_nb_bins_available = None
+            self.radar_beta = self.betaCorrFact(res) * self.radar_centre_freq / self.df_dt
             self.vel_to_bin = 2*self.radar_beta / res
 
             self.max_range_idx_direct = int(np.floor(self.opts['direct']['max_range'] / res))

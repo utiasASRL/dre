@@ -1,5 +1,6 @@
 # DRO preset for the original Boreas (2020-2021). No Doppler (no up/down chirp alternation).
-# Covers both radar resolutions: DRO uses each scan's resolution from the player.
+# Covers both sides of the radar update of 2021-09-21 (0.0596 m range bins before, 0.04381 m after):
+# DRO uses each scan's resolution from the player.
 direct:
   local_map_res: 0.1
   local_map_update_alpha: 0.1
@@ -19,7 +20,10 @@ log:
   save_cumulative_image: false
   save_diagnostics: false
 radar:
-  beta_corr_fact: 0.8
+  # Scale of the range correction for the vehicle's speed, for each radar (range resolution in m).
+  # 0.0596: the image match of scans of the same place driven in opposite directions (25 sequences)
+  # gives 1.21, their offset to the GT 1.23. 0.04381: as for the Boreas RT radar
+  beta_corr_fact_by_resolution: {0.0596: 1.2158, 0.04381: 0.944}
   del_f: 893.0E6
   ft: 76.04E9
   meas_freq: 1600.0
