@@ -167,6 +167,7 @@ class InitialPoseSelectorNode(Node):
         self.dro_stamp_us_ = None
         self.sequence_id_ = None
         self.live_gt_ = None
+        self.map_gt_ = None
         self.published_ = False
         self.dro_sub_ = self.create_subscription(
             LocalMapInfo, "/dro_local_map_info", self.on_dro_pose, 10
@@ -181,10 +182,19 @@ class InitialPoseSelectorNode(Node):
             self.get_logger().info(
                 f"init_mode='gt'. Waiting for DRO to compute its origin from the ground truth in {self.gt_data_path_}")
             try:
-                voxel_map = load_voxel_map(map_files(self.map_path_)[0])
-                self.map_seq_ = voxel_map.sequence_id
-                self.map_first_pose_ = voxel_map.poses[0]
-                self.map_gt_ = load_gt(self.gt_data_path_, self.map_seq_)
+                self.map_ref_pose_ = None
+                for path in map_files(self.map_path_):
+                    voxel_map = load_voxel_map(path)
+                    if self.map_gt_ is None:
+                        self.map_seq_ = voxel_map.sequence_id
+                        self.map_gt_ = load_gt(self.gt_data_path_, self.map_seq_)
+                    # First pose within the ground truth, which can start after the scans (MulRan)
+                    t_first, t_last = self.map_gt_[0][[0, -1]]
+                    self.map_ref_pose_ = next((p for p in voxel_map.poses if t_first <= p[0] <= t_last), None)
+                    if self.map_ref_pose_ is not None:
+                        break
+                if self.map_ref_pose_ is None:
+                    raise ValueError(f"no pose of the map is within the ground truth of {self.map_seq_}")
             except Exception as e:
                 self.get_logger().error(f"Ground-truth initialization failed: {e}")
                 return
@@ -294,7 +304,8 @@ class InitialPoseSelectorNode(Node):
     def on_dro_pose(self, msg):
         self.dro_pose_ = (msg.x, msg.y, msg.theta)
         self.dro_stamp_us_ = msg.header.stamp.sec * 1000000 + msg.header.stamp.nanosec // 1000
-        if self.init_mode_ == "gt" and not self.published_ and self.live_gt_ is not None:
+        if (self.init_mode_ == "gt" and not self.published_ and self.live_gt_ is not None
+                and self.dro_stamp_us_ >= self.live_gt_[0][0]):  # the ground truth can start after the scans
             try:
                 self.publish_pose(self.gt_origin())
             except Exception as e:
@@ -302,8 +313,8 @@ class InitialPoseSelectorNode(Node):
                 self.published_ = True
 
     def gt_origin(self):
-        """DRO's origin in the map, from the ground truth of the map's first pose and of DRO's latest pose."""
-        t_map, *map_pose = self.map_first_pose_
+        """DRO's origin in the map, from the ground truth of a map pose and of DRO's latest pose."""
+        t_map, *map_pose = self.map_ref_pose_
         rel = np.linalg.inv(planar_gt_pose(self.map_gt_, int(t_map))) @ planar_gt_pose(self.live_gt_, self.dro_stamp_us_)
         vehicle = se2_compose(map_pose, (rel[0, 3], rel[1, 3], np.arctan2(rel[1, 0], rel[0, 0])))
         self.get_logger().info(
