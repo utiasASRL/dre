@@ -99,7 +99,7 @@ void DrBASolver::tile_problem() {
             read_bytes = std::max(read_bytes, scan->read_bytes());
         }
         const int threads = omp_get_max_threads();
-        const double states = 3.0 * static_cast<double>(scan_manager_.num_active_scans());
+        const double states = 3.0 * static_cast<double>(scan_manager_.num_scans());
         const double fixed_gb = ((threads + 2) * states * states * sizeof(double) +
                                  threads * static_cast<double>(read_bytes) +
                                  voxel_map_.size() * 64.0) / 1e9 + 0.2;
@@ -202,7 +202,7 @@ void DrBASolver::construct_problem() {
 
     // Load in constants
     std::vector<int> scan_id_list = scan_manager_.get_all_scan_ids();
-    int states_size = scan_manager_.num_active_scans() * 3; // SE2 poses with first pose fixed
+    int states_size = scan_manager_.num_scans() * 3; // SE2 poses
 
     // Reset cost
     cost_ = 0.0;
@@ -235,15 +235,13 @@ void DrBASolver::construct_problem() {
             lgmath::se2::Transformation T_err = T_prior * (T_b.inverse() * T_a).inverse();
             Eigen::Matrix<double, 3, 1> err_vec = T_err.vec();
             // Compute Jacobians
-            Eigen::Matrix<double, 3, 3> Ad_T_b_inv = T_b.inverse().adjoint();
-            Eigen::Matrix<double, 3, 3> d_e_d_Ta = Ad_T_b_inv;
-            Eigen::Matrix<double, 3, 3> d_e_d_Tb = - Ad_T_b_inv;
+            // Poses are updated as T <- T exp(-delta)
+            Eigen::Matrix<double, 3, 3> d_e_d_Ta = (T_b.inverse() * T_a).adjoint();
+            Eigen::Matrix<double, 3, 3> d_e_d_Tb = -Eigen::Matrix3d::Identity();
             // Weight by prior covariance
             Eigen::Vector3d prior_std_diag;
             prior_std_diag << opts_.rel_pose_prior_translation_std, opts_.rel_pose_prior_translation_std,
                                 opts_.rel_pose_prior_rotation_std * M_PI / 180.0;
-            int num_steps = scan_id_b - scan_id_a;
-            prior_std_diag *= static_cast<double>(num_steps); // Scale covariance with number of steps
             Eigen::Matrix3d prior_cov_sqrt_inv = prior_std_diag.cwiseInverse().asDiagonal();
             // Weight Jacobians and error
             d_e_d_Ta = prior_cov_sqrt_inv * d_e_d_Ta;
@@ -255,37 +253,26 @@ void DrBASolver::construct_problem() {
             int state_idx_b = -1;
             for (std::size_t idx = 0; idx < scan_id_list.size(); ++idx) {
                 if (scan_id_list[idx] == scan_id_a) {
-                    state_idx_a = (idx - 1) * 3;
+                    state_idx_a = idx * 3;
                 }
                 if (scan_id_list[idx] == scan_id_b) {
-                    state_idx_b = (idx - 1) * 3;
+                    state_idx_b = idx * 3;
                 }
             }
 
-            if (state_idx_a < 0 && state_idx_b < 0) {
-                // Something is wrong!
-                throw std::runtime_error("Both scans in prior are fixed poses.");
-            }
+            // a, a contribution
+            lhs_.block<3,3>(state_idx_a, state_idx_a) += d_e_d_Ta.transpose() * d_e_d_Ta;
+            // b, b contribution
+            lhs_.block<3,3>(state_idx_b, state_idx_b) += d_e_d_Tb.transpose() * d_e_d_Tb;
+            // a, b contribution
+            lhs_.block<3,3>(state_idx_a, state_idx_b) += d_e_d_Ta.transpose() * d_e_d_Tb;
+            // b, a contribution
+            lhs_.block<3,3>(state_idx_b, state_idx_a) += d_e_d_Tb.transpose() * d_e_d_Ta;
+            // rhs
+            rhs_.segment<3>(state_idx_a) += d_e_d_Ta.transpose() * err_vec_weighted;
+            rhs_.segment<3>(state_idx_b) += d_e_d_Tb.transpose() * err_vec_weighted;
 
-            if (state_idx_a < 0) {
-                // First pose is fixed, only assemble for b
-                lhs_.block<3,3>(state_idx_b, state_idx_b) += d_e_d_Tb.transpose() * d_e_d_Tb;
-                rhs_.segment<3>(state_idx_b) += d_e_d_Tb.transpose() * err_vec_weighted;
-            } else {
-                // a, a contribution
-                lhs_.block<3,3>(state_idx_a, state_idx_a) += d_e_d_Ta.transpose() * d_e_d_Ta;
-                // b, b contribution
-                lhs_.block<3,3>(state_idx_b, state_idx_b) += d_e_d_Tb.transpose() * d_e_d_Tb;
-                // a, b contribution
-                lhs_.block<3,3>(state_idx_a, state_idx_b) += d_e_d_Ta.transpose() * d_e_d_Tb;
-                // b, a contribution
-                lhs_.block<3,3>(state_idx_b, state_idx_a) += d_e_d_Tb.transpose() * d_e_d_Ta;
-                // rhs
-                rhs_.segment<3>(state_idx_a) += d_e_d_Ta.transpose() * err_vec_weighted;
-                rhs_.segment<3>(state_idx_b) += d_e_d_Tb.transpose() * err_vec_weighted;
-            }
-
-            cost_ += 0.5 * err_vec.norm();
+            cost_ += 0.5 * err_vec_weighted.squaredNorm();
         }
     }
     rel_pose_prior_time = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - rel_pose_start_time).count();
@@ -307,7 +294,7 @@ void DrBASolver::construct_problem() {
         double intensity;
         double weight;
         Eigen::Matrix<double, 1, 3> jacobian;
-        int state;  // first state index, -1 for the fixed pose
+        int state;  // first state index
     };
 
     for (const auto& tile : tiles_) {
@@ -319,7 +306,7 @@ void DrBASolver::construct_problem() {
         for (int scan_id : tile.scan_ids) {
             const int scan_idx = scan_manager_.id_to_idx(scan_id);
             tile_scans.push_back(scan_manager_.get_scan(scan_id));
-            tile_states.push_back(scan_idx > 0 ? (scan_idx - 1) * 3 : -1);
+            tile_states.push_back(scan_idx * 3);
         }
         const ScanLookup lookup(tile_scans, full_opts_.ba_opts.frame_processing_opts.max_dist);
 
@@ -364,23 +351,15 @@ void DrBASolver::construct_problem() {
                 for (const auto& o : obs) {
                     const double r = o.intensity - o.weight * mean;  // (P^T P b)_k, equal to -(P b)_k
                     residual_sq += r * r;
-                    if (o.state >= 0) {
-                        rhs_t.segment<3>(o.state) += o.jacobian.transpose() * r;
-                    }
+                    rhs_t.segment<3>(o.state) += o.jacobian.transpose() * r;
                 }
                 cost_threads[t] += 0.5 * residual_sq;
 
                 // Upper triangle of J^T P^T P J over the observing poses
                 for (size_t k = 0; k < obs.size(); ++k) {
                     const int gk = obs[k].state;
-                    if (gk < 0) {
-                        continue;
-                    }
                     for (size_t l = k; l < obs.size(); ++l) {
                         const int gl = obs[l].state;
-                        if (gl < 0) {
-                            continue;
-                        }
                         const double ptp = (k == l ? 1.0 : 0.0) - obs[k].weight * obs[l].weight / w_sq;
                         if (gk <= gl) {
                             lhs_t.block<3, 3>(gk, gl).noalias() += ptp * obs[k].jacobian.transpose() * obs[l].jacobian;
@@ -430,18 +409,15 @@ void DrBASolver::update_poses() {
     if (del_x_.size() == 0) {
         throw std::runtime_error("No pose updates available. Have you run solve()?");
     }
-    if (del_x_.size() != (scan_manager_.num_scans() - 1) * 3) {
+    if (del_x_.size() != scan_manager_.num_scans() * 3) {
         throw std::runtime_error("Size of pose updates does not match number of scans.");
     }
     std::vector<int> scan_id_list = scan_manager_.get_all_scan_ids();
     std::vector<lgmath::se2::Transformation> updated_poses;
     std::vector<int64_t> timestamps;
-    // Add first fixed pose to updated poses
-    updated_poses.push_back(scan_manager_.get_scan(scan_id_list[0])->pose2d());
-    timestamps.push_back(scan_manager_.get_scan(scan_id_list[0])->timestamp());
-    for (int scan_idx = 1; scan_idx < scan_manager_.num_scans(); scan_idx++) {
+    for (int scan_idx = 0; scan_idx < scan_manager_.num_scans(); scan_idx++) {
         // Extract delta for this scan
-        int state_idx = (scan_idx - 1) * 3;
+        int state_idx = scan_idx * 3;
         Eigen::Matrix<double, 3, 1> delta_xi = del_x_.segment<3>(state_idx);
         // Load in scan and update pose
         auto scan = scan_manager_.get_scan(scan_id_list[scan_idx]);
@@ -629,6 +605,21 @@ void DrBASolver::optimize() {
     }
 
     std::cout << "Final Cost: " << cost_ << std::endl;
+
+    // The optimization moves every keyframe, the first one included (held fixed, it could not rejoin
+    // the rest of the map when it starts out of line). Put the map frame back on it.
+    const std::vector<int> scan_id_list = scan_manager_.get_all_scan_ids();
+    const lgmath::se2::Transformation T_first = scan_manager_.get_scan(scan_id_list[0])->pose2d();
+    std::cout << "The first keyframe moved by " << T_first.r_ab_inb().norm() << " m" << std::endl;
+    std::vector<lgmath::se2::Transformation> poses;
+    std::vector<int64_t> timestamps;
+    for (int scan_id : scan_id_list) {
+        auto scan = scan_manager_.get_scan(scan_id);
+        scan->set_pose((T_first.inverse() * scan->pose2d()).toSE3());
+        poses.push_back(scan->pose2d());
+        timestamps.push_back(scan->timestamp());
+    }
+    voxel_map_.set_poses(timestamps, poses);
 
     // Update map
     update_map();   

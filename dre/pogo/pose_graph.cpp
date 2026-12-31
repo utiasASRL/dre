@@ -1,3 +1,4 @@
+#include <iomanip>
 #include "pose_graph.h"
 #include <rclcpp/rclcpp.hpp>
 #include <cmath>
@@ -254,6 +255,16 @@ void PoseGraph::printLastPose() const
 }
 
 
+// Gyro bias of each odometry edge: "t0(us) t1(us) bias(rad/s)", on top of the bias already removed by DRO
+void PoseGraph::writeBiases(const std::string& filename) const
+{
+    std::ofstream file(filename);
+    file << std::setprecision(12);
+    for (size_t i = 0; i < node_biases_.size(); ++i)
+        file << node_times_[i] << " " << node_times_[i + 1] << " " << *(node_biases_[i]) << "\n";
+}
+
+
 void PoseGraph::writeToFile(const std::string& filename) const
 {
     std::ofstream file(filename);
@@ -261,6 +272,7 @@ void PoseGraph::writeToFile(const std::string& filename) const
     {
         throw std::runtime_error("Failed to open file for writing.");
     }
+    file << std::setprecision(12);
 
     for (size_t i = 0; i < node_times_.size(); ++i)
     {

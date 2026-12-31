@@ -39,6 +39,14 @@ void BAProblem::get_scan_indeces() {
     std::vector<lgmath::se3::Transformation> all_init_poses;
     std::vector<double> all_init_times;
     ba::load_poses_and_times(init_file, all_init_poses, all_init_times);
+    // Odometry giving the relative pose priors
+    const bool use_prior = opts_.ba_opts.optimization_opts.use_pose_prior;
+    std::vector<lgmath::se3::Transformation> odom_poses;
+    std::vector<double> odom_times;
+    if (use_prior) {
+        ba::load_unbiased_odometry(opts_.meas_path / seq_id_, odom_poses, odom_times);
+    }
+    lgmath::se3::Transformation T_odom_prev(Eigen::Matrix4d(Eigen::Matrix4d::Identity()));
     int num_outside_traj = 0;
     bool anchor_set = false;
 
@@ -112,6 +120,8 @@ void BAProblem::get_scan_indeces() {
             continue;
         }
         lgmath::se3::Transformation T_est_abs = ba::get_interpolated_pose(all_init_poses, all_init_times, timestamp_seconds);
+        const lgmath::se3::Transformation T_odom = use_prior
+            ? ba::get_interpolated_pose(odom_poses, odom_times, timestamp_seconds) : T_est_abs;
 
         if (num_loaded != 0) {
             // Temp, only load scans close to frame 0 in translation
@@ -132,7 +142,9 @@ void BAProblem::get_scan_indeces() {
                 continue;
             }
             // Set up prior from prev keyframe radar frame to this keyframe radar frame
-            pose_priors_[{kf_prev_id, num_checked}] = T_kf_rel;
+            if (use_prior) {
+                pose_priors_[{kf_prev_id, num_checked}] = T_odom.inverse() * T_odom_prev;
+            }
         }
         // Always want to root map in first pose, whether we use it or not
         if (!anchor_set) {
@@ -143,6 +155,7 @@ void BAProblem::get_scan_indeces() {
         // We've decided this is a keyframe!
         kf_prev_id = num_checked;
         T_kf_prev = T_est_abs;
+        T_odom_prev = T_odom;
 
         if (!in_range) {
             // We want to do keyframing in the same way for all frames, but dont
@@ -193,9 +206,6 @@ void BAProblem::init_scans() {
                                                         T_est_rel,
                                                         img_path,
                                                         cumul_img_path);
-        if (i == 0) {
-            scan->set_fixed(true);  // the map frame
-        }
         scan_manager_.add_scan(scan);
     }
 

@@ -64,10 +64,6 @@ public:
 		pose_ = pose_ * T_noise;
 	}
 
-	// Set fixed flag
-	void set_fixed(bool fixed) { fixed_ = fixed; }
-	bool is_fixed() const { return fixed_; }
-
 	// Clone method for deep copying
 	virtual std::shared_ptr<Scan> clone() const = 0;
 
@@ -94,7 +90,6 @@ protected:
 	int id_;
 	double meas_std_;
 	lgmath::se3::Transformation pose_;
-	bool fixed_ = false;
 };
 
 } // namespace ba

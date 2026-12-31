@@ -1,4 +1,5 @@
 #include "ba/utils/io_utils.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -38,6 +39,39 @@ std::filesystem::path pogo_traj_file(const std::filesystem::path &seq_path) {
 
 std::filesystem::path dro_traj_file(const std::filesystem::path &seq_path) {
     return seq_path / "odometry_2d" / (seq_path.filename().string() + ".txt");
+}
+
+void load_unbiased_odometry(const std::filesystem::path &seq_path, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times) {
+    load_poses_and_times(dro_traj_file(seq_path), all_poses, all_times);
+
+    // Median of the bias of the pairs of scans ("t_i t_j bias(rad/s)" rows)
+    std::ifstream ifs(seq_path / "gyro_bias.txt");
+    std::vector<double> biases;
+    double t_i, t_j, value;
+    while (ifs >> t_i >> t_j >> value) {
+        biases.push_back(value);
+    }
+    if (biases.empty()) {
+        std::cout << "No gyro bias from PoGO (no gyro_bias.txt): using DRO's odometry as it is" << std::endl;
+        return;
+    }
+    std::sort(biases.begin(), biases.end());
+    const double bias = 0.5 * (biases[(biases.size() - 1) / 2] + biases[biases.size() / 2]);
+    std::cout << "Gyro bias removed from DRO's odometry: " << bias * 180.0 / M_PI << " deg/s" << std::endl;
+
+    // Chain the scan-to-scan motions, with the bias removed from their rotations
+    Eigen::Matrix4d T_prev = all_poses.front().matrix();
+    Eigen::Matrix4d T_new = T_prev;
+    for (size_t i = 1; i < all_poses.size(); ++i) {
+        const Eigen::Matrix4d T_cur = all_poses[i].matrix();
+        Eigen::Matrix4d T_rel = T_prev.inverse() * T_cur;
+        const double theta = std::atan2(T_rel(1, 0), T_rel(0, 0)) - bias * (all_times[i] - all_times[i - 1]);
+        T_rel.block<2, 2>(0, 0) << cos(theta), -sin(theta),
+                                   sin(theta),  cos(theta);
+        T_new = T_new * T_rel;
+        all_poses[i] = lgmath::se3::Transformation(T_new);
+        T_prev = T_cur;
+    }
 }
 
 double load_local_map_res(const std::filesystem::path &seq_path) {

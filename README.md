@@ -296,7 +296,9 @@ Then run the bundle adjustment, with `config/ba/ba_config.yaml` (its `seq_id` or
 ```bash
 ros2 run dre dr_ba [config.yaml] [sequence_id]
 ```
-It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (both relative to the config file, set by `meas_path` and `output_path`). `init_poses` chooses the starting trajectory: `pogo`, `dro`, or `file` for any `timestamp(us) x y theta` file given in `init_poses_file`. Dr-BA uses no ground truth; evaluate its trajectory like the others:
+It reads `output/poses/<sequence_id>/` and writes `output/ba/<sequence_id>/` (both relative to the config file, set by `meas_path` and `output_path`). `init_poses` chooses the starting trajectory: `pogo`, `dro`, or `file` for any `timestamp(us) x y theta` file given in `init_poses_file`. `rel_pose_prior` sets the odometry factors, which tie each pair of consecutive keyframes with DRO's odometry, after removing the gyro bias estimated by Dr-PoGO (`gyro_bias.txt`): `translation_std` and `rotation_std` are per pair, and `use_pose_prior: false` turns them off. These standard deviations are smaller than the real odometry error on purpose, to balance an image cost that counts neighbouring voxels as independent measurements.
+
+Dr-BA uses no ground truth; evaluate its trajectory like the others:
 ```bash
 python3 evaluate.py output/ba --data /path/to/boreas_data
 ```
@@ -332,7 +334,7 @@ All YAML config files live under `config/`.
 | `fastdds_shm.xml` | all nodes (via the launch files) | Fast DDS profile: large shared-memory segment for the local map images, UDP on localhost only |
 | `config_loc.yaml` | `loc_node`, `initial_pose_selector`, `loc_viz_node` | `map_path` (a `voxel_map.bin` or a folder of them), `loc_mode` (`global` or `teach_and_repeat`), `search_window`, `start_window`, `init_mode`, scan blurring (`init_blur`, `frame_processing`) and optimization parameters |
 | `config_submaps.yaml` | `submap_node`, `build_submaps.py` | DRTR submap creation (`min_score`, `max_translation`, `max_rotation`), blur and voxel size |
-| `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring and optimization parameters |
+| `ba/ba_config.yaml` | `dr_ba` | Input/output folders, sequence, initial trajectory, keyframe gate, voxel resolution, scan blurring, optimization parameters and odometry factors (`rel_pose_prior`) |
 
 ## Custom messages
 
@@ -352,6 +354,7 @@ All results are timestamped (µs) with the timestamp of their radar scan, as giv
 - `diagnostics/nb_residuals.csv` (only with `log.save_diagnostics: true` in `config_dro.yaml`): per-scan number of Doppler/direct residuals and of Doppler sectors rejected as outliers.
 - `pose_graph_traj.txt`: Pose-graph optimized trajectory in `timestamp(us) x y theta` format.
 - `loop_closures.csv`: Accepted loop closures, as the pose (`x y theta`) of scan `t_j` in the frame of scan `t_i`.
+- `gyro_bias.txt` (only after a loop closure): gyro bias estimated by the pose graph for each pair of consecutive scans, `t_i(us) t_j(us) bias(rad/s)`, on top of the bias DRO already removes. Dr-BA removes it from the odometry of its factors.
 - `<sequence_id>_errors.csv`, plots: written by `evaluate.py`.
 - `local_maps/`, `odometry_2d/<sequence_id>.txt`, `cumulated_returns/` (only with `save_ba_inputs`): DRO's local map and cumulative returns at each scan, and its `timestamp(us) x y theta` pose there; the inputs of offline Dr-BA.
 - `drtr/<id>.bin` (only with `submap_node`): the DRTR teach submaps, voxel maps in DRO's frame, each with the pose of the frame it was made from.

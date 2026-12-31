@@ -67,16 +67,6 @@ public:
         return ref_timestamp_;
     }
 
-    int num_active_scans() const {
-        int count = 0;
-        for (const auto& kv : scans_) {
-            if (!kv.second->is_fixed()) {
-                count++;
-            }
-        }
-        return count;
-    }
-
     void load_data(std::vector<int> scan_ids = {}) {
         std::vector<int> load_scan_ids;
         if (scan_ids.empty()) {

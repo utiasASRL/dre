@@ -45,6 +45,7 @@ class PoseGraph {
         size_t size() const { return node_times_.size(); }
 
         void writeToFile(const std::string& filename) const;
+        void writeBiases(const std::string& filename) const;
 
         std::pair<std::vector<int64_t>, std::vector<std::array<double, 3>>> getPoses() const
         {

@@ -19,6 +19,10 @@ namespace ba {
     // DRO trajectory at the local map timestamps of a sequence output folder (odometry_2d/<seq>.txt)
     std::filesystem::path dro_traj_file(const std::filesystem::path &seq_path);
 
+    // DRO trajectory without the gyro bias estimated by PoGO (gyro_bias.txt, only written after a loop
+    // closure; without it, the trajectory is DRO's)
+    void load_unbiased_odometry(const std::filesystem::path &seq_path, std::vector<lgmath::se3::Transformation> &all_poses, std::vector<double> &all_times);
+
     // Resolution (m/px) of the local maps, from the dro_config.yaml DRO saved in a sequence output folder
     double load_local_map_res(const std::filesystem::path &seq_path);
 

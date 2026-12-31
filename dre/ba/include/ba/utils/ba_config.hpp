@@ -16,7 +16,7 @@ struct OptimizationOptions {
     double alpha = 0.5;        // step size
     int max_cost_increases = 3; // max number of consecutive iterations with cost increase before stopping
     double meas_std = 1.0;       // intensity units
-    bool use_pose_prior = false;
+    bool use_pose_prior = false;  // tie consecutive keyframes with DRO's odometry, without the gyro bias found by PoGO
     double rel_pose_prior_translation_std = 0.1; // meters
     double rel_pose_prior_rotation_std = 5.0;    // degrees
     double range_factor = 0.0;   // factor to scale range uncertainty to intensity uncertainty

@@ -25,15 +25,15 @@ frame_processing:
 optimization:
   max_iterations: 30
   convergence_tol: 1e-2
-  alpha: 2.0  # step size
+  alpha: 1.0  # step size
   max_cost_increases: 3  # number of times we allow cost to increase before stopping optimization
   meas_std: 0.1 # intensity units
   range_factor: 0.0005  # factor to scale range uncertainty to intensity uncertainty
   use_cumul_thresh: true
   zero_thresh: 0.2 # max cumul return threshold to consider a measurement as zero return
   cumul_thresh: 0.9  # threshold to ignore measurements with too high a cumulative return
-  rel_pose_prior:
-    use_pose_prior: false
-    translation_std: 1.0  # m
-    rotation_std: 0.1  # degrees
+  rel_pose_prior:  # DRO's odometry between consecutive keyframes, without the gyro bias found by Dr-PoGO
+    use_pose_prior: true
+    translation_std: 0.003  # m, per pair of keyframes
+    rotation_std: 0.003  # degrees, per pair of keyframes
   max_memory_gb: 0  # RAM for keyframes and the solve, sets the tile size (0: 80% of available)

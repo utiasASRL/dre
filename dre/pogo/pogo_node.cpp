@@ -126,6 +126,7 @@ class PogoNode : public rclcpp::Node {
                 output_traj_path_ = output_traj_path_ + sequence_id + "/pose_graph_traj.txt";
                 std::filesystem::create_directories(std::filesystem::path(output_loops_path_).parent_path());
                 std::ofstream(output_loops_path_) << "t_i,t_j,x,y,theta\n";
+                std::filesystem::remove(gyroBiasPath());  // of an earlier run
                 RCLCPP_INFO(get_logger(), "Got radar info, sequence_id='%s'", sequence_id.c_str());
             } else {
                 throw std::runtime_error("Timed out waiting for radar_info message.");
@@ -164,6 +165,10 @@ class PogoNode : public rclcpp::Node {
             const double siny_cosp = 2.0 * (w * z + x * y);
             const double cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
             return std::atan2(siny_cosp, cosy_cosp);
+        }
+
+        std::string gyroBiasPath() const {
+            return std::filesystem::path(output_traj_path_).replace_filename("gyro_bias.txt").string();
         }
 
         void writeTrajAndPublish() const {
@@ -253,6 +258,7 @@ class PogoNode : public rclcpp::Node {
             const auto optimized = std::chrono::steady_clock::now();
             pose_graph_->printLastPose();
             writeTrajAndPublish();
+            pose_graph_->writeBiases(gyroBiasPath());
             const auto written = std::chrono::steady_clock::now();
             RCLCPP_INFO(get_logger(), "Loop closure solve took %.1f ms, trajectory output %.1f ms (%zu poses).",
                         std::chrono::duration<double, std::milli>(optimized - start).count(),
